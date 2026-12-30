@@ -40,6 +40,14 @@ def main():
     case(response.status_code == 405, f'GET check_hash: status {response.status_code}')
     case('nt-header' not in response.get_data(as_text=True), '/api/ errors gained the HTML layout')
 
+    # Malformed bodies are a 400 with a fixed message, not a 500 echoing the exception.
+    app.config['WTF_CSRF_ENABLED'] = False
+    for body in ('', 'null', '[1]', '{"hash": 5}', 'not json'):
+        response = client.post('/api/hash/check_hash', data=body, content_type='application/json')
+        payload = response.get_json(silent=True) or {}
+        case(response.status_code == 400, f'check_hash {body!r}: status {response.status_code}')
+        case(payload.get('error') == 'Hash is required', f'check_hash {body!r}: error {payload.get("error")!r}')
+
     response = client.post('/privacy')
     case(response.status_code == 405, f'POST /privacy: status {response.status_code}')
     case('Method not allowed' in response.get_data(as_text=True), 'POST /privacy: no 405 page')

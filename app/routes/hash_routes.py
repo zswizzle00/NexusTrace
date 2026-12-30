@@ -16,8 +16,13 @@ hash_bp = Blueprint('hash', __name__)
 @hash_bp.route('/check_hash', methods=['POST'])
 def check_hash():
     try:
-        data = request.get_json()
-        hash_value = data.get('hash', '').strip()
+        # silent=True: a missing or malformed body is the caller's mistake, a 400 like
+        # an empty hash, not a 500 that echoes the parser's exception.
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            data = {}
+        hash_value = data.get('hash')
+        hash_value = hash_value.strip() if isinstance(hash_value, str) else ''
         deep_scan = data.get('deep_scan', False)
 
         if not hash_value:
@@ -32,7 +37,7 @@ def check_hash():
         return jsonify(hash_info)
     except Exception as e:
         logger.error(f"Error in check_hash: {str(e)}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Hash lookup failed'}), 500
 
 @hash_bp.route('/analyze', methods=['GET', 'POST'])
 def analyze_hash():
