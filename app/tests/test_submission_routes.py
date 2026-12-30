@@ -411,6 +411,33 @@ def test_service_absent(app, client):
     print('  PASS  a missing queue store hides the buttons and 503s the route')
 
 
+def test_queue_full(client):
+    print('\nQueue full:')
+    saved = (submission_routes.queue_ioc, submission_routes.queue_sample)
+
+    def full(*args, **kwargs):
+        raise submission_routes.QueueFull('test ceiling')
+
+    submission_routes.queue_ioc = full
+    submission_routes.queue_sample = full
+    try:
+        token = csrf_token(client)
+        response = client.post('/submit/queue', data=base_ioc_form(token))
+        ok(response.status_code == 503, 'a full queue answers 503 for indicators',
+           response.status_code)
+        ok('queue is full' in response.get_data(as_text=True),
+           'the page says the queue is full')
+        response = client.post('/submit/sample', data={
+            'csrf_token': token, 'delivery_method': 'other',
+            'sample': (__import__('io').BytesIO(b'MZ'), 'x.exe'),
+        }, content_type='multipart/form-data')
+        ok(response.status_code == 503, 'a full queue answers 503 for samples',
+           response.status_code)
+    finally:
+        submission_routes.queue_ioc, submission_routes.queue_sample = saved
+    print('  PASS  a full queue answers 503 instead of a 500')
+
+
 def test_no_transmission_path():
     print('\nNo transmission path:')
     path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -458,6 +485,7 @@ def main():
         test_sample_success(client, samples)
         test_csrf(client, queue, samples)
         test_service_absent(app, client)
+        test_queue_full(client)
         test_no_transmission_path()
     finally:
         storage.LOCAL_ROOT = _REAL_LOCAL_ROOT

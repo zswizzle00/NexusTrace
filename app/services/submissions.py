@@ -58,6 +58,15 @@ SENT_STATES = frozenset({'submitted', 'duplicate'})
 # A second bound so a caller that is not a Flask route cannot fill the store.
 MAX_SAMPLE_BYTES = 50 * 1024 * 1024
 
+# The queue routes are public and unauthenticated, and scripts/purge_data.py never
+# removes a record still awaiting an operator, so without a ceiling anyone could fill the
+# disk at 50 MB a request. Every record counts, not only pending ones: terminal records
+# age out with the retention purge, so the queue frees itself, and listing a directory is
+# cheap where reading every record for its status is not. At either limit queue_ioc and
+# queue_sample raise QueueFull and the routes answer 503 until an operator clears it.
+MAX_QUEUED_RECORDS = 2000
+MAX_QUARANTINE_BYTES = 2 * 1024 * 1024 * 1024
+
 _SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
 _UUID_RE = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-'
                       r'[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
@@ -76,6 +85,14 @@ PROVIDER = None
 # rare, so this costs nothing. Per-process only - it does not defend against two
 # gunicorn workers, which is one more reason the production CMD runs a single worker.
 _SEND_LOCK = threading.RLock()
+
+# Makes the capacity check and the write one step, so eight request threads cannot all
+# pass the check together and overshoot the ceiling. Per-process, like _SEND_LOCK.
+_QUEUE_LOCK = threading.Lock()
+
+
+class QueueFull(Exception):
+    """The queue is at MAX_QUEUED_RECORDS or MAX_QUARANTINE_BYTES. Nothing was written."""
 
 
 def _now():
@@ -197,6 +214,17 @@ def _touch(record, status):
     history.append({'at': record['updated_at'], 'status': status})
     record['history'] = history
     return record
+
+
+def _check_capacity(extra_bytes=0):
+    """Raises QueueFull when one more record, or ``extra_bytes`` more quarantined
+    sample, would pass a ceiling. Call with _QUEUE_LOCK held."""
+    if len(store('submissions').list(suffix='.json')) >= MAX_QUEUED_RECORDS:
+        raise QueueFull(f'the submission queue holds {MAX_QUEUED_RECORDS} records')
+    if extra_bytes:
+        held = sum(entry.get('size') or 0 for entry in store('quarantine').list())
+        if held + extra_bytes > MAX_QUARANTINE_BYTES:
+            raise QueueFull(f'quarantine would exceed {MAX_QUARANTINE_BYTES} bytes')
 
 
 def _quarantine_key(sha256, sid):
@@ -353,7 +381,9 @@ def queue_ioc(iocs, threat_type, ioc_type, malware, *, source_analysis=None,
     }
     record = _new_record(KIND_IOC, payload, values, source_analysis, anonymous,
                          queued_by)
-    _save(record)
+    with _QUEUE_LOCK:
+        _check_capacity()
+        _save(record)
     logger.info('Queued IOC submission %s (%d indicator(s)), pending approval',
                 record['id'], len(values))
     return _public(record)
@@ -392,14 +422,16 @@ def queue_sample(data, filename, *, source_analysis=None, tags=None, references=
         'removed_at': None,
         'removed_reason': None,
     }
-    try:
-        _write_quarantine(data, sha256, record['id'])
-    except Exception as exc:
-        logger.error('Could not quarantine sample for %s: %s', record['id'], exc)
-        record['quarantine']['stored'] = False
-        record['quarantine']['removed_reason'] = 'quarantine_write_failed'
-        record['error'] = f'quarantine_write_failed: {exc}'
-    _save(record)
+    with _QUEUE_LOCK:
+        _check_capacity(len(data))
+        try:
+            _write_quarantine(data, sha256, record['id'])
+        except Exception as exc:
+            logger.error('Could not quarantine sample for %s: %s', record['id'], exc)
+            record['quarantine']['stored'] = False
+            record['quarantine']['removed_reason'] = 'quarantine_write_failed'
+            record['error'] = f'quarantine_write_failed: {exc}'
+        _save(record)
     logger.info('Queued sample submission %s (%s), pending approval',
                 record['id'], sha256[:12])
     return _public(record)

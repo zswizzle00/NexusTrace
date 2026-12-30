@@ -696,6 +696,39 @@ def test_purge_quarantine():
     check(provider.transmissions == 0, 'a purged sample must not reach the provider')
 
 
+def test_queue_capacity():
+    """The public routes write to disk, and pending records are never purged, so the
+    queue has a ceiling on both record count and quarantined bytes."""
+    reset_store()
+    provider = use(FakeProvider())
+    saved = (submissions.MAX_QUEUED_RECORDS, submissions.MAX_QUARANTINE_BYTES)
+    try:
+        submissions.MAX_QUEUED_RECORDS = 3
+        submissions.MAX_QUARANTINE_BYTES = len(SAMPLE) * 2
+        queue_a_sample(provider, filename='one.bin')
+        submissions.queue_sample(SAMPLE + b'2', 'two.bin')  # one byte over the cap
+        check(False, 'a sample past the byte ceiling must raise QueueFull')
+    except submissions.QueueFull:
+        check(len(quarantine_files()) == 1,
+              f'nothing is quarantined past the byte ceiling: {quarantine_files()}')
+        check(len(submissions.list_submissions()) == 1,
+              'no record is written past the byte ceiling')
+    try:
+        submissions.queue_ioc(['https://evil.example/a'], 'payload_delivery', 'url',
+                              'win.zloader')
+        submissions.queue_ioc(['https://evil.example/b'], 'payload_delivery', 'url',
+                              'win.zloader')
+        submissions.queue_ioc(['https://evil.example/c'], 'payload_delivery', 'url',
+                              'win.zloader')
+        check(False, 'a record past the count ceiling must raise QueueFull')
+    except submissions.QueueFull:
+        check(len(submissions.list_submissions()) == 3,
+              'the queue stops at MAX_QUEUED_RECORDS')
+    finally:
+        submissions.MAX_QUEUED_RECORDS, submissions.MAX_QUARANTINE_BYTES = saved
+    check(provider.transmissions == 0, 'a refused submission never transmits')
+
+
 def main():
     root = Path(tempfile.mkdtemp(prefix='nexustrace-submissions-'))
     real_local_root = storage.LOCAL_ROOT
@@ -730,6 +763,7 @@ def main():
         test_listing()
         test_input_validation()
         test_purge_quarantine()
+        test_queue_capacity()
     finally:
         submissions.PROVIDER = None
         submissions.SUBMISSION_DIR = real_submission_dir
