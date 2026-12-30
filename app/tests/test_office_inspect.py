@@ -198,6 +198,55 @@ def test_malformed_files_never_raise():
                   f'{name} produced an empty record with no explanation of what happened')
 
 
+def _with_extract_version(path, version):
+    """Rewrite every central-directory entry's "version needed to extract"."""
+    with open(path, 'rb') as handle:
+        blob = bytearray(handle.read())
+    start = 0
+    while True:
+        at = blob.find(b'PK\x01\x02', start)
+        if at == -1:
+            break
+        blob[at + 6:at + 8] = version.to_bytes(2, 'little')
+        start = at + 4
+    with open(path, 'wb') as handle:
+        handle.write(blob)
+    return path
+
+
+def test_an_unreadable_zip_is_an_error_not_an_exception():
+    """Found by fuzzing the upload route: a .docx whose central directory claims
+    "version needed to extract 7.6" made zipfile raise NotImplementedError, which is not
+    BadZipFile, so it escaped analyze_office and the upload answered 500."""
+    with tempfile.TemporaryDirectory() as box:
+        path = _with_extract_version(make_docx(box, 'future.docx'), 76)
+        try:
+            result = office_inspect.analyze_office(path)
+        except Exception as exc:  # noqa: BLE001 - that is the point
+            failures.append(f'an unreadable zip raised {type(exc).__name__}: {exc}')
+            return
+        keys = {s['key'] for s in result['signals']}
+        check('analysis_error' in keys, f'an unreadable zip was not reported: {result["signals"]}')
+        check('analysis_skipped_too_large' not in keys,
+              'an unreadable zip was reported as too large')
+
+        # The whole pipeline too, with the reputation lookups' transport cut off.
+        import requests
+        from app.services.file_service import analyze_file
+
+        def offline(self, request, **kwargs):
+            raise requests.exceptions.ConnectionError('offline in tests')
+
+        original = requests.Session.send
+        requests.Session.send = offline
+        try:
+            analyze_file(path, 'future.docx', vt_key=None)
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f'analyze_file raised {type(exc).__name__} on an unreadable zip')
+        finally:
+            requests.Session.send = original
+
+
 def test_oversized_and_empty_files():
     """Review Focus 5: boundaries are where off-by-ones live."""
     with tempfile.TemporaryDirectory() as box:
@@ -353,6 +402,7 @@ SCENARIOS = (
     test_a_zip_bomb_is_rejected_before_parsing,
     test_malformed_files_never_raise,
     test_oversized_and_empty_files,
+    test_an_unreadable_zip_is_an_error_not_an_exception,
     test_disable_pcode_is_passed_to_every_parser,
     test_signal_derivation_matches_live_olevba_output,
     test_obfuscation_is_also_matched_by_item_name,
