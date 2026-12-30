@@ -57,6 +57,10 @@ def main():
     case('isStorable(response)' in navigate, 'navigations are cached without isStorable()')
     case(re.search(r'function isStorable\(response\).*no-store\|private', sw, re.S) is not None,
          'isStorable() does not refuse no-store and private responses')
+    # A clone taken inside caches.open().then() runs after the page consumed the body
+    # and throws, so nothing was ever cached.
+    case('cache.put(request, response.clone())' not in sw,
+         'sw.js clones a response after an await; clone before caches.open()')
     account = client.get('/account')
     case('no-store' in account.headers.get('Cache-Control', ''),
          f'/account is not sent no-store: {account.headers.get("Cache-Control")!r}')

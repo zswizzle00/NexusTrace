@@ -80,7 +80,12 @@ self.addEventListener('fetch', event => {
             caches.match(request).then(cached => {
                 const network = fetch(request)
                     .then(response => {
-                        caches.open(CACHE_NAME).then(cache => cache.put(request, response.clone()));
+                        // Clone now: by the time caches.open() resolves the page has
+                        // read the body, and clone() on a used response throws.
+                        if (response.ok) {
+                            const copy = response.clone();
+                            caches.open(CACHE_NAME).then(cache => cache.put(request, copy));
+                        }
                         return response;
                     })
                     .catch(() => cached);
