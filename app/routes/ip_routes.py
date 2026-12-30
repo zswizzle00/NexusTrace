@@ -2,6 +2,7 @@ from flask import Blueprint, request, jsonify, send_file
 import pandas as pd
 import io
 import logging
+import zipfile
 from ..services.ip_service import (
     check_abuseipdb,
     get_ipinfo_data,
@@ -118,6 +119,17 @@ def check_ip():
 MAX_BATCH_IPS = 200
 
 
+# 200 addresses fit in a few kilobytes. The app-wide 50 MB request limit is far above
+# anything this route needs, and pandas holds the whole parsed table in memory.
+MAX_BULK_UPLOAD_BYTES = 5 * 1024 * 1024
+
+# An .xlsx is a zip, so its parsed size is not its upload size: a 20 MB upload that
+# inflated to 300 MB of sheet XML held a worker for a minute and past 1.5 GB of memory
+# inside openpyxl. zipfile never inflates a member past its declared size, so the sum
+# of declared sizes, checked before openpyxl sees the file, is a real ceiling.
+MAX_XLSX_INFLATED_BYTES = 20 * 1024 * 1024
+
+
 class UnreadableUpload(Exception):
     """Carries a message that is safe to return to the client: no pandas, codec, or
     zipfile internals, which the old broad `except` echoed straight back."""
@@ -142,6 +154,22 @@ def _parse_table(reader, raw, **kwargs):
         ) from e
 
 
+def _check_xlsx_inflated_size(raw):
+    """Reject an .xlsx whose members would inflate past MAX_XLSX_INFLATED_BYTES."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            inflated = sum(member.file_size for member in archive.infolist())
+    except zipfile.BadZipFile:
+        # Not a zip at all: pandas reports it with the usual "could not be read".
+        return
+    if inflated > MAX_XLSX_INFLATED_BYTES:
+        logger.warning('Bulk IP upload rejected: .xlsx inflates to %d bytes', inflated)
+        raise UnreadableUpload(
+            'The spreadsheet is too large once unpacked. Save the IP column alone to a '
+            'new .xlsx or .csv file and upload that.'
+        )
+
+
 def _first_cell_is_data(df):
     return df.shape[1] > 0 and is_valid_ip(str(df.columns[0]).strip()) is not None
 
@@ -154,6 +182,11 @@ def _read_ip_column(filename, raw):
     parses as an IP. TXT is always headerless.
     """
     name = (filename or '').lower()
+    if len(raw) > MAX_BULK_UPLOAD_BYTES:
+        raise UnreadableUpload(
+            f'The file is larger than {MAX_BULK_UPLOAD_BYTES // (1024 * 1024)} MB. Upload '
+            f'a file with just the IP addresses, up to {MAX_BATCH_IPS} of them.'
+        )
     if name.endswith('.txt'):
         df = _parse_table(pd.read_csv, raw, header=None)
     elif name.endswith('.csv'):
@@ -161,6 +194,7 @@ def _read_ip_column(filename, raw):
         if _first_cell_is_data(df):
             df = _parse_table(pd.read_csv, raw, header=None)
     elif name.endswith('.xlsx'):
+        _check_xlsx_inflated_size(raw)
         df = _parse_table(pd.read_excel, raw)
         if _first_cell_is_data(df):
             df = _parse_table(pd.read_excel, raw, header=None)
