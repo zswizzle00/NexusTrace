@@ -174,7 +174,10 @@ def create_app():
             os.path.join(project_root, 'static', 'css', 'tailwind.css'),
             os.path.join(project_root, 'static', 'css', 'styles.css'),
             os.path.join(project_root, 'static', 'css', 'app.css'),
+            os.path.join(project_root, 'static', 'css', 'console.css'),
+            os.path.join(project_root, 'static', 'js', 'shell.js'),
             os.path.join(project_root, 'static', 'js', 'mobile.js'),
+            os.path.join(project_root, 'static', 'js', 'ui.js'),
         ]
         try:
             version = str(int(max(os.path.getmtime(f) for f in bust_files if os.path.exists(f))))

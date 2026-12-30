@@ -26,7 +26,23 @@ def read(*parts):
 def main():
     os.environ.setdefault('SECRET_KEY', 'test-only')
     from app import create_app
-    html = create_app().test_client().get('/').get_data(as_text=True)
+    client = create_app().test_client()
+    html = client.get('/').get_data(as_text=True)
+
+    # Static files are cached for a year, so every ?v= asset must move asset_v when it
+    # changes, or an edit to it never reaches a returning browser.
+    versioned = re.findall(r'"/static/([^"?]+)\?v=([^"]+)"', html)
+    case(len(versioned) >= 7, f'expected the versioned CSS and JS, found {versioned}')
+    for path, version in versioned:
+        full = os.path.join(ROOT, 'static', path)
+        before = os.stat(full)
+        try:
+            os.utime(full, (before.st_atime, before.st_mtime + 10_000))
+            bumped = re.search(r'/static/' + re.escape(path) + r'\?v=([^"]+)"',
+                               client.get('/').get_data(as_text=True)).group(1)
+        finally:
+            os.utime(full, (before.st_atime, before.st_mtime))
+        case(bumped != version, f'editing static/{path} does not change asset_v')
 
     manifest = json.loads(read('static', 'favicon_io', 'site.webmanifest'))
     meta = re.search(r'<meta name="theme-color" content="([^"]+)"', html)
