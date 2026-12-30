@@ -321,6 +321,10 @@ NexusTrace/
 │   │   ├── email_routes.py      # .eml analysis (upload/paste + result + delete)
 │   │   ├── submission_routes.py # Queue abuse.ch submissions (never transmits)
 │   │   ├── enrichment_routes.py # API-key-authenticated enrichment API
+│   │   ├── phone_routes.py      # Phone number lookup (nothing stored)
+│   │   ├── identity_routes.py   # Identity scan (submit + result + delete)
+│   │   ├── account_routes.py    # GitHub/Google sign-in + saved VirusTotal key
+│   │   ├── admin_routes.py      # Operator console (admin process only)
 │   │   ├── health_routes.py
 │   │   ├── cyberchef_routes.py / cyberchef_api.py
 │   │   ├── azure_error_routes.py
@@ -340,10 +344,18 @@ NexusTrace/
 │   │   ├── email_service.py     # .eml enrichment + persistence
 │   │   ├── email_rules.py       # E-mail heuristic verdict (pure)
 │   │   ├── file_rules.py        # File/LNK heuristic verdict (pure)
+│   │   ├── phone_service.py     # LocalCallingGuide + SkipCalls + FTC complaint store
+│   │   ├── identity_service.py  # Spawns the identity worker, 70 s budget, 2-scan cap
+│   │   ├── hudson.py            # Hudson Rock infostealer exposure
 │   │   ├── health_service.py
 │   │   ├── user_agent_service.py
 │   │   ├── azure_error_service.py
 │   │   └── event_service.py
+│   │
+│   ├── tools/
+│   │   └── identity_worker.py # Runs Sherlock + user-scanner in a killable subprocess
+│   │
+│   ├── tests/           # Standalone test scripts (see CONTRIBUTING.md)
 │   │
 │   └── utils/
 │       ├── cache.py         # Thread-safe LRU cache with TTL
@@ -359,12 +371,23 @@ NexusTrace/
 │       ├── hash_reputation.py # CIRCL/Cymru MHR response mapping (pure)
 │       ├── disclosure.py    # Acceptable-use registry backing the data-governance notice
 │       ├── iocs.py          # IOC extraction + defanging (pure)
+│       ├── phone_parse.py   # Offline phone metadata via libphonenumber (pure)
+│       ├── phone_reports.py # Local FTC Do Not Call complaint store (SQLite)
+│       ├── identity_findings.py # Normalize + merge identity engine results (pure)
+│       ├── accounts.py      # Accounts + encrypted saved keys (SQLite)
+│       ├── oauth.py         # GitHub / Google OAuth
+│       ├── activity.py      # Request activity log shown in the operator console
+│       ├── abuse_guard.py   # Probe blocking + per-IP throttling (public process)
+│       ├── cf_access.py     # Cloudflare Access JWT verification for the console
 │       ├── validators.py    # IP / domain / URL validation
 │       └── api_auth.py      # API-key auth for the enrichment API
 │
 ├── templates/           # Jinja2 HTML templates
 ├── static/              # CSS, JS, images, PWA service worker
 ├── CyberChef_v11.6.0/   # Embedded CyberChef (offline capable)
+├── scripts/             # Operator tools: purge, FTC ingest, YARA rules, accounts, API keys, submissions
+├── deploy/systemd/      # Timers for the daily FTC ingest and the retention purge
+├── docs/                # Accounts, operator console, enrichment API, Cloudflare WAF rules
 ├── main.py              # App entry point
 ├── pyproject.toml       # Project metadata + dependencies (uv)
 ├── uv.lock              # Pinned, resolved dependency lockfile
@@ -372,47 +395,123 @@ NexusTrace/
 ├── docker-compose.yml
 ├── nginx.conf
 ├── start.sh             # Start script (dev / docker / prod / clean modes)
-├── stop.sh              # Stop script (dev / docker / all / status)
-└── nexus_auto_update.sh # Production updater: fetch + reset + cached rebuild, in place
+└── stop.sh              # Stop script (dev / docker / all / status)
 ```
 
-**How type detection works:** The `/analyze` POST endpoint auto-detects the indicator type from its format (IPv4/IPv6, domain pattern, URL scheme, MD5/SHA1/SHA256 hash, AADSTS code, Windows Event ID, or user agent string) and routes to the appropriate analysis pipeline.
+**How type detection works:** The `/analyze` POST endpoint auto-detects the indicator type from its format (IPv4/IPv6, domain pattern, URL scheme, MD5/SHA1/SHA256 hash, GUID (sent to the event lookup), AADSTS code, Windows Event ID, E.164 phone number, e-mail address, or user agent string) and routes to the appropriate analysis pipeline. Domains and URLs go through the URL scanner; an e-mail address opens the identity scan form.
 
 ---
 
-## API Endpoints
+## Routes
+
+Every route the public process registers, plus the operator console, which exists only
+in the `admin` process. `/static/...` is omitted.
+
+### Search and pages
 
 | Method | Route | Description |
 |--------|-------|-------------|
+| `GET`  | `/` | Home page and search box |
 | `POST` | `/analyze` | Auto-detect and analyze any indicator |
 | `GET`  | `/i/<indicator>` | Same analysis via a shareable deep link |
-| `POST` | `/url_scan` | Run a URL scan, redirects to the result page |
-| `GET`  | `/url_scan/screenshot/<scan_id>` | Serve a stored (optionally staged) screenshot |
-| `POST` | `/api/ip/check_ip` | Single IP analysis |
-| `POST` | `/api/ip/check_ips` | Batch IP analysis (CSV/XLSX/TXT upload) |
-| `POST` | `/api/domain/check_domain` | Domain info lookup |
-| `GET,POST` | `/api/domain/analyze` | Full domain/URL analysis |
+| `GET`  | `/no_results` | "Nothing found" page |
+| `GET`  | `/privacy` | Privacy page |
+| `GET,POST` | `/ip_search` | IP search form (a stub that echoes the IP; real lookups go through `/analyze`) |
+| `GET,POST` | `/domain_search` | Domain/URL search form, redirects to `/api/domain/analyze` |
+| `GET`  | `/hash_analysis` | Hash analysis form |
 | `GET`  | `/file_analysis` | File analysis form |
-| `POST` | `/api/file/analyze` | File analysis, renders the result page |
-| `POST` | `/api/file/analyze_file` | File malware analysis (upload), JSON |
-| `POST` | `/api/hash/check_hash` | Hash reputation lookup |
-| `GET,POST` | `/api/hash/analyze` | Hash analysis page |
-| `GET`  | `/email_analysis` | E-mail analysis form + recent analyses |
+| `GET`  | `/user_agent_search` | User agent parser form |
+| `GET`  | `/azure_error_search` | Azure AD error decoder form |
+| `GET`  | `/ad_event_search` | Windows Event ID reference form |
+| `GET`  | `/cyberchef` | CyberChef page |
+| `GET`  | `/favicon.ico`, `/sw.js` | Favicon and the root-scoped service worker |
+
+### URL scanner, e-mail analysis and identity scan
+
+Each stores a record that is reachable only by its id and can be deleted after a
+confirmation page.
+
+| Method | Route | Description |
+|--------|-------|-------------|
+| `GET`  | `/url_scan` | URL scan form |
+| `POST` | `/url_scan` | Run a URL scan, redirects to the result page |
+| `GET`  | `/url_scan/<scan_id>` | URL scan result page |
+| `GET`  | `/url_scan/screenshot/<scan_id>` | Serve a stored (optionally staged) screenshot |
+| `GET,POST` | `/url_scan/<scan_id>/delete` | Confirm, then delete a scan |
+| `GET`  | `/email_analysis` | E-mail analysis form |
 | `POST` | `/email_analysis` | Analyze an `.eml` upload or pasted raw source |
 | `GET`  | `/email_analysis/<analysis_id>` | E-mail analysis result page |
-| `POST` | `/submit/queue` | Queue an IOC submission for operator approval |
-| `POST` | `/submit/sample` | Queue a re-attached sample for operator approval |
+| `GET,POST` | `/email_analysis/<analysis_id>/delete` | Confirm, then delete an analysis |
+| `GET`  | `/identity_scan` | Identity scan form (`?target=` prefills it) |
+| `POST` | `/identity_scan` | Run an identity scan, redirects to the result page |
+| `GET`  | `/identity_scan/<scan_id>` | Identity scan result page |
+| `GET,POST` | `/identity_scan/<scan_id>/delete` | Confirm, then delete a scan |
+
+### Analysis endpoints
+
+| Method | Route | Description |
+|--------|-------|-------------|
+| `GET,POST` | `/phone_analysis` | Phone number lookup (`number`, optional `region`); nothing is stored |
+| `POST` | `/api/ip/check_ip` | Single IP analysis |
+| `POST` | `/api/ip/check_ips` | Batch IP analysis (CSV/XLSX/TXT upload), returns a CSV |
+| `POST` | `/api/domain/check_domain` | Domain info lookup, JSON |
+| `GET,POST` | `/api/domain/analyze` | Full domain/URL analysis page |
+| `POST` | `/api/domain/analyze_url` | URL analysis, JSON |
+| `POST` | `/api/file/analyze` | File analysis, renders the result page |
+| `POST` | `/api/file/analyze_file` | File analysis, JSON |
+| `POST` | `/api/hash/check_hash` | Hash reputation lookup, JSON |
+| `GET,POST` | `/api/hash/analyze` | Hash analysis page |
 | `POST` | `/api/azure_error/search` | Azure AD error code lookup |
 | `POST` | `/api/event/search` | Windows Event ID lookup |
 | `GET`  | `/api/health` | Health check + which API keys are configured |
+| `POST` | `/submit/queue` | Queue an IOC submission for operator approval |
+| `POST` | `/submit/sample` | Queue a re-attached sample for operator approval |
+
+### CyberChef
+
+| Method | Route | Description |
+|--------|-------|-------------|
+| `GET`  | `/cyberchef_app/` | The embedded CyberChef build, with its `assets/`, `images/` and `modules/` |
 | `GET,POST` | `/api/cyberchef/recipes` | List / save CyberChef recipes |
-| `POST` | `/api/enrich/ip` | Enrichment API: IP (API key auth) |
-| `POST` | `/api/enrich/domain` | Enrichment API: domain or URL (API key auth) |
-| `POST` | `/api/enrich/batch` | Enrichment API: up to 20 mixed indicators (API key auth) |
+| `GET`  | `/api/cyberchef/recipes/<filename>` | Load a saved recipe |
+| `POST` | `/api/cyberchef/run` | Run a recipe server-side |
+
+### Enrichment API
+
+| Method | Route | Description |
+|--------|-------|-------------|
+| `POST` | `/api/enrich/ip` | IP (API key auth) |
+| `POST` | `/api/enrich/domain` | Domain or URL (API key auth) |
+| `POST` | `/api/enrich/batch` | Up to 20 mixed indicators (API key auth) |
+
+### Accounts (when enabled)
+
+| Method | Route | Description |
+|--------|-------|-------------|
+| `GET`  | `/account` | Account page: sign-in options, or the saved VirusTotal key |
+| `GET`  | `/account/login/<provider>` | Start a GitHub or Google sign-in |
+| `GET`  | `/account/callback/<provider>` | OAuth callback |
+| `POST` | `/account/logout` | Sign out |
+| `POST` | `/account/keys/virustotal` | Save your own VirusTotal key |
+| `POST` | `/account/keys/virustotal/delete` | Remove it |
+| `POST` | `/account/delete` | Delete the account and its keys |
+
+### Operator console (`admin` process only)
+
+| Method | Route | Description |
+|--------|-------|-------------|
+| `GET`  | `/admin` | Activity, or the sign-in form |
+| `POST` | `/admin` | Sign in with `ADMIN_TOKEN` |
+| `POST` | `/admin/logout` | Sign out |
+| `GET`  | `/admin/accounts` | Accounts and account settings |
+| `POST` | `/admin/accounts/<user_id>/<action>` | `disable`, `enable` or `delete` an account |
+| `GET`  | `/admin/sources` | Which providers have a key |
+| `GET`  | `/admin/system` | Deployment settings and data store sizes |
 
 Every browser-facing route above (everything except `/api/enrich/*`) is protected by
 Flask-WTF CSRF; the enrichment API authenticates with `X-API-Key` instead. See
-[`docs/enrichment-api.md`](docs/enrichment-api.md) for full enrichment API request/response schemas.
+[`docs/enrichment-api.md`](docs/enrichment-api.md) for full enrichment API request/response
+schemas and [`docs/admin.md`](docs/admin.md) for the console.
 
 ---
 
