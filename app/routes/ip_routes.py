@@ -23,11 +23,14 @@ ip_bp = Blueprint('ip', __name__)
 
 @ip_bp.route('/check_ip', methods=['POST'])
 def check_ip():
-    data = request.json
-    if not data:
-        return jsonify({'error': 'Request body is required'}), 400
+    # silent=True and the isinstance checks: a list, a string, null or a non-string ip
+    # is the client's mistake and gets a 400, not an AttributeError and a 500.
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Request body must be a JSON object'}), 400
 
-    ip_input = data.get('ip', '').strip() if data.get('ip') else ''
+    ip_input = data.get('ip')
+    ip_input = ip_input.strip() if isinstance(ip_input, str) else ''
     if not ip_input:
         return jsonify({'error': 'IP address is required'}), 400
 
