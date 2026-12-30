@@ -89,9 +89,10 @@ def to_internal():
 
 
 def refuse_urlopen(escaped):
+    """A stand-in for urlopen or socket.create_connection: records, never connects."""
     def urlopen(*args, **kwargs):
         escaped.append(args)
-        raise OSError('urlopen is not allowed in this test')
+        raise OSError('no network in this test')
     return urlopen
 
 
@@ -169,6 +170,19 @@ def main():
     finally:
         (url_service.requests.get, url_service.requests.Session,
          urllib.request.urlopen) = saved
+
+    # get_ssl_info opens a raw TLS connection; a name resolving inside the network must
+    # not get one. IP literals keep this offline: url_guard refuses them before DNS.
+    from app.services import domain_service
+    connects = []
+    saved_connect = domain_service.socket.create_connection
+    domain_service.socket.create_connection = refuse_urlopen(connects)
+    try:
+        for internal in ('127.0.0.1', '10.0.0.5', '169.254.169.254', 'localhost'):
+            case(domain_service.get_ssl_info(internal) is None, f'{internal} returned SSL info')
+        case(connects == [], f'get_ssl_info connected to an internal host: {connects}')
+    finally:
+        domain_service.socket.create_connection = saved_connect
 
     if failures:
         print('FAIL:')
