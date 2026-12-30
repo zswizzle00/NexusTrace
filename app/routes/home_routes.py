@@ -318,11 +318,15 @@ def _run_analysis(indicator):
         # scheme here: url_guard.normalize() owns scheme defaulting, and a second
         # rule here made the same bare domain scan differently via /analyze than
         # via /url_scan.
-        from app.services.scan_service import run_scan, save_scan
+        from app.services.scan_service import ScannerBusy, run_scan, save_scan
         from app.utils.url_guard import is_scannable
         if not is_scannable(indicator):
             return render_template('no_results.html', indicator=indicator, error_type=indicator_type)
-        scan = run_scan(indicator)
+        try:
+            scan = run_scan(indicator)
+        except ScannerBusy:
+            flash('Two URL scans are already running. Try again in a minute.', 'error')
+            return redirect(url_for('home.home'))
         save_scan(scan)
         return redirect(url_for('scan.url_scan_result', scan_id=scan['id']))
 

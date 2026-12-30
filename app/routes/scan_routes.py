@@ -1,6 +1,7 @@
 import logging
 from flask import Blueprint, render_template, request, redirect, url_for, send_file, abort, flash
 from ..services.scan_service import (
+    ScannerBusy,
     get_scan,
     run_scan,
     screenshot_key,
@@ -55,7 +56,11 @@ def url_scan_submit():
         flash('That URL is not allowed (private, local, or non-HTTP address).', 'error')
         return redirect(url_for('scan.url_scan_form'))
 
-    scan = run_scan(url, device=device)
+    try:
+        scan = run_scan(url, device=device)
+    except ScannerBusy:
+        flash('Two URL scans are already running. Try again in a minute.', 'error')
+        return redirect(url_for('scan.url_scan_form'))
     from ..services.scan_service import save_scan
     save_scan(scan)
 

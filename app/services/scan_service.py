@@ -773,6 +773,16 @@ def _install_websocket_guard(context, scan: dict, resolver, seen_blocks: set) ->
     context.route_web_socket('**/*', ws_handler)
 
 
+# Each scan launches its own Chromium (several hundred MB), and production serves eight
+# request threads, so without a cap eight concurrent /url_scan posts meant eight browsers.
+MAX_CONCURRENT_SCANS = 2
+_scan_slots = threading.BoundedSemaphore(MAX_CONCURRENT_SCANS)
+
+
+class ScannerBusy(RuntimeError):
+    """Every scan slot is taken. The caller should ask the user to retry shortly."""
+
+
 # Hard ceiling on one scan. page.evaluate() takes no timeout, so a page that spins its
 # main thread (`while (1) {}`) after load otherwise holds a request thread and a Chromium
 # forever. The two page.goto() attempts alone may use 60 s, so this leaves room for a slow
@@ -914,8 +924,26 @@ def run_scan(raw_url: str, device: str = 'desktop') -> dict:
 
     is_mobile = device == 'mobile'
 
+    if not _scan_slots.acquire(blocking=False):
+        raise ScannerBusy(f'{MAX_CONCURRENT_SCANS} URL scans are already running')
+    try:
+        return _scan_with_browser(sync_playwright, scan, url, scan_id, is_mobile)
+    finally:
+        _scan_slots.release()
+
+
+def _scan_with_browser(sync_playwright, scan, url, scan_id, is_mobile):
+    """The browser half of run_scan, run while holding a scan slot."""
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(args=['--no-sandbox', '--disable-dev-shm-usage'])
+        try:
+            browser = pw.chromium.launch(args=['--no-sandbox', '--disable-dev-shm-usage'])
+        except Exception:
+            # Out of memory, a missing browser build: an operator problem, so it is
+            # logged loudly, but the visitor gets a scan error rather than a 500.
+            logger.exception('Chromium failed to launch for a scan of %s', url)
+            scan['status'] = 'error'
+            scan['error'] = 'The scanner could not start a browser. Try again shortly.'
+            return scan
         deadline_timer, deadline_fired = _start_scan_deadline(pw, SCAN_DEADLINE_SECONDS)
         try:
             context = browser.new_context(
