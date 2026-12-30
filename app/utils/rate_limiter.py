@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timedelta
+from datetime import timedelta
 from collections import deque
 from threading import Lock
 import time
@@ -7,9 +7,18 @@ import time
 logger = logging.getLogger(__name__)
 
 class RateLimiter:
+    """`requests` holds time.monotonic() stamps, never wall-clock times: an NTP correction
+    or manual clock change that stepped the wall clock back by an hour made the oldest
+    stamp look an hour in the future, and acquire() then slept the whole hour while holding
+    a gunicorn worker thread."""
+
     def __init__(self, max_requests, time_window):
         self.max_requests = max_requests
         self.time_window = time_window
+        if isinstance(time_window, timedelta):
+            self._window = time_window.total_seconds()
+        else:
+            self._window = float(time_window)
         self.requests = deque()
         self.lock = Lock()
 
@@ -19,15 +28,15 @@ class RateLimiter:
         under the lock and never sleeps; the caller decides what to do with `wait_seconds`.
         """
         with self.lock:
-            now = datetime.now()
-            while self.requests and (now - self.requests[0]) > self.time_window:
+            now = time.monotonic()
+            while self.requests and (now - self.requests[0]) > self._window:
                 self.requests.popleft()
 
             if len(self.requests) < self.max_requests:
                 self.requests.append(now)
                 return True, 0.0
 
-            return False, (self.requests[0] + self.time_window - now).total_seconds()
+            return False, self.requests[0] + self._window - now
 
     def acquire(self):
         """Acquire a rate limit token, sleeping outside the lock to allow other threads through."""
@@ -39,7 +48,7 @@ class RateLimiter:
             if sleep_time > 0:
                 time.sleep(sleep_time)
             else:
-                time.sleep(0.01)  # yield to avoid busy-spin when clock skew gives sleep_time <= 0
+                time.sleep(0.01)  # yield rather than busy-spin at the window edge
 
     def try_acquire(self):
         """Non-blocking acquire: True having consumed a token, False having consumed
