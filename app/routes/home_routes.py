@@ -100,41 +100,98 @@ def _abusech_found(envelope):
     return isinstance(envelope, dict) and envelope.get('state') == 'found'
 
 
+_HASH_RE = re.compile(r'^(?:[a-fA-F0-9]{32}|[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$')
+# Optionally braced, as the registry and PowerShell print them.
+_GUID_RE = re.compile(r'^\{?[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-'
+                      r'[a-fA-F0-9]{12}\}?$')
+# ASCII only: \d also matches Arabic-Indic and other Unicode digits, which no
+# reference uses and which would be sent upstream as-is.
+_DIGITS_RE = re.compile(r'^[0-9]+$')
+_AADSTS_RE = re.compile(r'^AADSTS[0-9]+$', re.IGNORECASE)
+_PHONE_RE = re.compile(r'^\+[1-9][0-9]{6,14}$')
+_EMAIL_RE = re.compile(r'^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$')
+
+# Windows event IDs are 16-bit, so nothing above this is one.
+MAX_WINDOWS_EVENT_ID = 65535
+# AADSTS codes run from 5 digits (50058) to 7 (7000215).
+MAX_AADSTS_DIGITS = 7
+
+
+def classify_indicator(indicator):
+    """Return ``(indicator_type, indicator)`` for a stripped, non-empty input, the
+    indicator normalized where its type has a canonical form (IP addresses).
+
+    Bare numbers are split by range rather than by length alone: Windows event IDs stop at
+    65535 and AADSTS codes start at five digits, so a 5-digit value up to 65535 is
+    ``'numeric'`` (both references are tried, event first). A GUID is ``'guid'``: it is a
+    correlation, tenant or object ID, which no source here can look up, and it used to be
+    sent to the event reference as if it were an event ID.
+    """
+    normalized_ip = is_valid_ip(indicator)
+    if normalized_ip:
+        return 'ip', normalized_ip
+    if is_valid_domain(indicator):
+        return 'domain', indicator
+    if re.match(r'^https?://', indicator):
+        return 'url', indicator
+    if _HASH_RE.match(indicator):
+        return 'hash', indicator
+    if _GUID_RE.match(indicator):
+        return 'guid', indicator
+    if _AADSTS_RE.match(indicator):
+        return 'azure_error', indicator
+    if _DIGITS_RE.match(indicator):
+        if len(indicator) <= 4:
+            return 'ad_code', indicator
+        if int(indicator) <= MAX_WINDOWS_EVENT_ID:
+            return 'numeric', indicator
+        if len(indicator) <= MAX_AADSTS_DIGITS:
+            return 'azure_error', indicator
+        return 'unknown', indicator
+    if _PHONE_RE.match(indicator):
+        return 'phone', indicator
+    if _EMAIL_RE.match(indicator):
+        return 'identity_email', indicator
+    return 'user_agent', indicator
+
+
+def _event_page(indicator, indicator_type):
+    """The rendered event reference page, or None when the reference has nothing."""
+    event_info = get_event_info(indicator)
+    if not (event_info and event_info.get('title') and event_info.get('summary')
+            and not event_info.get('summary', '').startswith('Error fetching event information:')):
+        return None
+    return render_template('event_analysis.html', indicator=indicator,
+                           indicator_type=indicator_type, event_info=event_info)
+
+
+def _azure_error_page(indicator, indicator_type):
+    """The rendered AADSTS page, or None when Microsoft's lookup has nothing."""
+    info = get_azure_error_info(indicator)
+    description = (info or {}).get('description') or ''
+    if not description or description.startswith((
+            'No specific information found for error code',
+            'Unable to fetch error information:',
+            'Error processing request:')):
+        return None
+    return render_template('azure_error_analysis.html', indicator=indicator,
+                           indicator_type=indicator_type, azure_error_info=info)
+
+
 def _run_analysis(indicator):
     """Core analysis logic shared by the POST /analyze form and GET /i/<indicator> deep-link route."""
     result_data = {}
     card_count = 0
     indicator_type = None
 
-    normalized_ip = is_valid_ip(indicator)
-    if normalized_ip:
-        indicator = normalized_ip  # use normalized form for all downstream calls and cache keys
-        indicator_type = 'ip'
-    elif is_valid_domain(indicator):
-        indicator_type = 'domain'
-    elif re.match(r'^https?://', indicator):
-        indicator_type = 'url'
-    elif re.match(r'^[a-fA-F0-9]{32}$|^[a-fA-F0-9]{40}$|^[a-fA-F0-9]{64}$', indicator):
-        indicator_type = 'hash'
-    elif re.match(r'^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$', indicator):
-        indicator_type = 'event'
-    elif re.match(r'^AADSTS\d+$', indicator, re.IGNORECASE) or (re.match(r'^\d+$', indicator) and len(indicator) >= 5):
-        indicator_type = 'azure_error'
-    elif re.match(r'^\d+$', indicator):
-        indicator_type = 'ad_code'
-    elif re.match(r'^\+[1-9]\d{6,14}$', indicator):
-        indicator_type = 'phone'
-    elif re.match(r'^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$', indicator):
-        indicator_type = 'identity_email'
-    else:
+    indicator_type, indicator = classify_indicator(indicator)
+    if indicator_type == 'user_agent':
         logger.debug(f"Treating as User Agent: {indicator}")
         try:
             result_data['user_agent'] = parse_user_agent(indicator)
-            indicator_type = 'user_agent'
         except ValueError as e:
             logger.debug(f"User Agent parsing error: {e}")
             result_data['user_agent_error'] = f"User Agent analysis failed: {str(e)}"
-            indicator_type = 'user_agent'
 
     logger.debug(f"indicator_type: {indicator_type}")
 
@@ -191,61 +248,19 @@ def _run_analysis(indicator):
                                region='',
                                indicator=indicator,
                                indicator_type=indicator_type)
-    elif indicator_type == 'event':
-        event_info = get_event_info(indicator)
-        result_data['event_info'] = event_info if event_info else None
-
-        has_meaningful_data = (
-            event_info and
-            event_info.get('title') and
-            event_info.get('summary') and
-            not event_info.get('summary', '').startswith('Error fetching event information:')
-        )
-
-        if not has_meaningful_data:
-            return render_template('no_results.html', indicator=indicator, error_type='event')
-
-        return render_template('event_analysis.html',
-                              indicator=indicator,
-                              indicator_type=indicator_type,
-                              **result_data)
-    elif indicator_type == 'azure_error':
-        azure_error_info = get_azure_error_info(indicator)
-        result_data['azure_error_info'] = azure_error_info if azure_error_info else None
-
-        has_meaningful_data = (
-            azure_error_info and
-            azure_error_info.get('description') and
-            not azure_error_info.get('description', '').startswith('No specific information found for error code') and
-            not azure_error_info.get('description', '').startswith('Unable to fetch error information:') and
-            not azure_error_info.get('description', '').startswith('Error processing request:')
-        )
-
-        if not has_meaningful_data:
-            return render_template('no_results.html', indicator=indicator, error_type='azure_error')
-
-        return render_template('azure_error_analysis.html',
-                              indicator=indicator,
-                              indicator_type=indicator_type,
-                              **result_data)
     elif indicator_type == 'ad_code':
-        event_info = get_event_info(indicator)
-        result_data['event_info'] = event_info if event_info else None
-
-        has_meaningful_data = (
-            event_info and
-            event_info.get('title') and
-            event_info.get('summary') and
-            not event_info.get('summary', '').startswith('Error fetching event information:')
-        )
-
-        if not has_meaningful_data:
-            return render_template('no_results.html', indicator=indicator, error_type='event')
-
-        return render_template('event_analysis.html',
-                              indicator=indicator,
-                              indicator_type=indicator_type,
-                              **result_data)
+        return (_event_page(indicator, indicator_type)
+                or render_template('no_results.html', indicator=indicator, error_type='event'))
+    elif indicator_type == 'azure_error':
+        return (_azure_error_page(indicator, indicator_type)
+                or render_template('no_results.html', indicator=indicator, error_type='azure_error'))
+    elif indicator_type == 'numeric':
+        # In range for both references: an event ID first, then an AADSTS code.
+        return (_event_page(indicator, 'ad_code')
+                or _azure_error_page(indicator, 'azure_error')
+                or render_template('no_results.html', indicator=indicator, error_type='numeric'))
+    elif indicator_type in ('guid', 'unknown'):
+        return render_template('no_results.html', indicator=indicator, error_type=indicator_type)
     elif indicator_type == 'ip':
         tasks = {
             'ipinfo':        lambda: get_ipinfo_data(indicator),
