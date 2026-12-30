@@ -80,6 +80,20 @@ def main():
         r = post('/api/ip/check_ip', {'ip': 'not-an-ip'}, {})
         check(r.status_code == 400 and 'Invalid IP' in r.get_data(as_text=True),
               f'a well-formed check_ip body no longer reaches validation: {r.status_code}')
+
+        # An upstream failure is a 502 with a generic message, not a 500 that forwards
+        # the provider's own error text.
+        from app.routes import ip_routes
+        saved_vpn = ip_routes.get_vpn_data
+        for upstream in (None, {'error': 'upstream-internal-detail'}):
+            ip_routes.get_vpn_data = lambda ip, value=upstream: value
+            try:
+                r = post('/api/ip/check_ip', {'ip': '8.8.8.8'}, {})
+            finally:
+                ip_routes.get_vpn_data = saved_vpn
+            text = r.get_data(as_text=True)
+            check(r.status_code == 502 and 'upstream-internal-detail' not in text,
+                  f'check_ip with VPNapi returning {upstream!r}: {r.status_code} {text[:80]!r}')
     finally:
         api_auth.load_api_keys = saved
 

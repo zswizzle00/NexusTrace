@@ -42,7 +42,12 @@ def check_ip():
         # VPNapi is the primary source; everything else augments it.
         vpn_data = get_vpn_data(ip_address)
         if not vpn_data or 'error' in vpn_data:
-            return jsonify({'error': vpn_data['error'] if vpn_data else 'VPN API lookup failed'}), 500
+            # An upstream failure (timeout, 429, 5xx, missing key) is a bad gateway, not a
+            # bug here, and VPNapi's own error text is not ours to forward.
+            if vpn_data:
+                logger.warning('VPNapi returned an error for %s: %s', ip_address, vpn_data.get('error'))
+            return jsonify({'error': 'The primary IP source (VPNapi) did not answer. '
+                                     'Try again shortly.'}), 502
         
         results = {}
 
@@ -113,8 +118,9 @@ def check_ip():
             result['alienvault'] = results['alienvault']
         
         return jsonify(result)
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    except Exception:
+        logger.exception('check_ip failed for %s', ip_address)
+        return jsonify({'error': 'IP lookup failed'}), 500
 
 # Measured throughput is ~2 IPs/s and flat: each row queries three providers behind
 # process-global 2 req/s limiters, so more workers cannot raise it. 200 rows is what fits
