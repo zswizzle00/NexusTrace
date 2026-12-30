@@ -1,8 +1,12 @@
+import logging
+
 import requests
 from bs4 import BeautifulSoup
 import re
 from ..utils.cache import timed_lru_cache
 from ..utils.constants import TIMEOUT_MEDIUM
+
+logger = logging.getLogger(__name__)
 
 @timed_lru_cache(seconds=3600)
 def get_azure_error_info(error_code):
@@ -96,10 +100,12 @@ def get_azure_error_info(error_code):
         return error_info
 
     except requests.RequestException as e:
+        # Exception text stays in the log: /api/azure_error/search returns this dict.
+        logger.warning('AADSTS lookup failed for %s: %s', error_code, e)
         return {
             'error_code': f"AADSTS{error_code.replace('AADSTS', '').strip()}",
             'title': 'Error Fetching Information',
-            'description': f'Unable to fetch error information: {str(e)}',
+            'description': "Unable to fetch error information: Microsoft's lookup service could not be reached.",
             'solutions': [
                 "Check your internet connection",
                 "Verify the error code format",
@@ -111,10 +117,11 @@ def get_azure_error_info(error_code):
             'severity': 'Error'
         }
     except Exception as e:
+        logger.warning('AADSTS lookup for %s could not be processed: %s', error_code, e)
         return {
             'error_code': f"AADSTS{error_code.replace('AADSTS', '').strip()}",
             'title': 'Processing Error',
-            'description': f'Error processing request: {str(e)}',
+            'description': "Error processing request: Microsoft's answer could not be read.",
             'solutions': [
                 "Verify the error code format",
                 "Check Microsoft's official documentation",
