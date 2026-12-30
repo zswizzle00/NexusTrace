@@ -140,11 +140,11 @@ def test_ip_api(s, tok):
     r = s.post(f'{BASE_URL}/api/ip/check_ip', json={'ip': 'not-an-ip'}, headers=h, timeout=60)
     check('POST /api/ip/check_ip invalid -> 400', r.status_code == 400, f'got {r.status_code}')
 
-    # VPNapi is the primary source and the handler hard-fails without its key, so a
-    # keyless 500 here is correct behavior, not a regression.
+    # VPNapi is the primary source and the handler hard-fails without its key or when it
+    # does not answer, so a keyless 502 here is correct behavior, not a regression.
     r = s.post(f'{BASE_URL}/api/ip/check_ip', json={'ip': '8.8.8.8'}, headers=h, timeout=60)
-    ok = (r.status_code == 200) or (r.status_code == 500 and 'error' in r.json())
-    check('POST /api/ip/check_ip valid -> 200, or 500+error with no VPNAPI_KEY',
+    ok = (r.status_code == 200) or (r.status_code == 502 and 'error' in r.json())
+    check('POST /api/ip/check_ip valid -> 200, or 502+error with no VPNAPI_KEY',
           ok, f'got {r.status_code} {r.text[:120]}')
 
     r = s.post(f'{BASE_URL}/api/ip/check_ips', files={'file': ('x.pdf', b'x')},
