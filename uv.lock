@@ -1262,7 +1262,6 @@ dependencies = [
     { name = "otxv2" },
     { name = "pandas" },
     { name = "phonenumbers" },
-    { name = "pillow" },
     { name = "playwright" },
     { name = "publicsuffixlist" },
     { name = "pyjwt", extra = ["crypto"] },
@@ -1287,6 +1286,11 @@ gcs = [
     { name = "google-cloud-storage" },
 ]
 
+[package.dev-dependencies]
+dev = [
+    { name = "pillow" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "beautifulsoup4", specifier = "==4.12.3" },
@@ -1309,7 +1313,6 @@ requires-dist = [
     { name = "otxv2", specifier = "==1.5.12" },
     { name = "pandas", specifier = "==2.2.1" },
     { name = "phonenumbers", specifier = "==9.0.39" },
-    { name = "pillow", specifier = "==13.0.0" },
     { name = "playwright", specifier = "==1.61.0" },
     { name = "publicsuffixlist", specifier = "==1.0.2.20260726" },
     { name = "pyjwt", extras = ["crypto"], specifier = "==2.15.0" },
@@ -1329,6 +1332,9 @@ requires-dist = [
     { name = "yara-python", specifier = "==4.5.4" },
 ]
 provides-extras = ["gcs"]
+
+[package.metadata.requires-dev]
+dev = [{ name = "pillow", specifier = "==13.0.0" }]
 
 [[package]]
 name = "numpy"

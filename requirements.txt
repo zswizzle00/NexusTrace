@@ -157,8 +157,6 @@ pcodedmp==1.2.6
     # via oletools
 phonenumbers==9.0.39
     # via nexustrace
-pillow==13.0.0
-    # via nexustrace
 playwright==1.61.0
     # via nexustrace
 propcache==0.5.2
