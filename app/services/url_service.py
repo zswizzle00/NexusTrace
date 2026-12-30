@@ -1,10 +1,8 @@
 import os
-import ipaddress
-import socket
 import requests
 import logging
 import time
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 from bs4 import BeautifulSoup
 import builtwith
 from urllib3.util.retry import Retry
@@ -12,6 +10,7 @@ from requests.adapters import HTTPAdapter
 from ..utils.cache import timed_lru_cache
 from ..utils.rate_limiter import RateLimiter
 from ..utils.constants import TIMEOUT_SHORT, TIMEOUT_MEDIUM
+from ..utils.url_guard import UnsafeURLError, validate_target
 from datetime import timedelta
 import hashlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -19,26 +18,48 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 logger = logging.getLogger(__name__)
 
 
-def _is_safe_host(hostname):
-    """True only if *every* resolved address is globally routable. Prevents SSRF: a
-    user-supplied hostname resolving to a private, loopback or link-local address
-    (including metadata endpoints like 169.254.169.254) would let the server fetch
-    internal resources.
+# Redirects are followed by hand so every hop passes url_guard. requests (and builtwith's
+# urllib) follow a 302 to anywhere, so a public page that redirects to 127.0.0.1, the
+# admin container or a LAN host used to be fetched, with its headers, title and meta
+# tags handed back to whoever asked.
+MAX_REDIRECTS = 5
+# The body is only parsed for a title, meta tags and technology fingerprints; a
+# multi-gigabyte download must not be read into memory to find them.
+MAX_BODY_BYTES = 5 * 1024 * 1024
+
+
+def safe_fetch(url, *, session=None, timeout=TIMEOUT_MEDIUM, max_redirects=MAX_REDIRECTS):
+    """GET `url`, validating it and every redirect target with url_guard.validate_target.
+
+    Returns the final requests.Response, its body capped at MAX_BODY_BYTES and already
+    read, with `.history` holding the earlier hops. Raises UnsafeURLError when any hop is
+    not a public http(s) target, and requests' own exceptions for transport failures.
     """
-    if not hostname:
-        return False
-    try:
-        results = socket.getaddrinfo(hostname, None)
-        if not results:
-            return False
-        for _family, _type, _proto, _canonname, sockaddr in results:
-            ip = ipaddress.ip_address(sockaddr[0])
-            if not ip.is_global:
-                logger.warning("Blocked URL fetch: %s resolved to non-public IP %s", hostname, ip)
-                return False
-        return True
-    except (socket.gaierror, ValueError):
-        return False
+    http = session or requests
+    history = []
+    current = url
+    for _ in range(max_redirects + 1):
+        target = validate_target(current)
+        response = http.get(target.url, timeout=timeout, allow_redirects=False, stream=True)
+        try:
+            body = bytearray()
+            for chunk in response.iter_content(65536):
+                body.extend(chunk)
+                if len(body) >= MAX_BODY_BYTES:
+                    del body[MAX_BODY_BYTES:]
+                    break
+        finally:
+            response.close()
+        response._content = bytes(body)
+        location = response.headers.get('Location')
+        if response.is_redirect and location:
+            history.append(response)
+            current = urljoin(target.url, location)
+            continue
+        response.history = history
+        return response
+    raise UnsafeURLError(f'more than {max_redirects} redirects')
+
 
 urlscan_limiter = RateLimiter(max_requests=2, time_window=timedelta(seconds=1))
 builtwith_limiter = RateLimiter(max_requests=2, time_window=timedelta(seconds=1))
@@ -133,10 +154,8 @@ def submit_to_urlscan(url, wait_for_result=False, max_polls=3):
 def get_favicon_hash(url):
     try:
         parsed = urlparse(url)
-        if not _is_safe_host(parsed.netloc or ''):
-            return None
         favicon_url = f"{parsed.scheme}://{parsed.netloc}/favicon.ico"
-        resp = requests.get(favicon_url, timeout=TIMEOUT_SHORT)
+        resp = safe_fetch(favicon_url, timeout=TIMEOUT_SHORT)
         if resp.status_code == 200 and len(resp.content) > 0:
             h = hashlib.md5(resp.content).hexdigest()
             return {'url': favicon_url, 'md5': h, 'size': len(resp.content)}
@@ -171,8 +190,11 @@ def get_google_safebrowsing_link(url):
 @timed_lru_cache(seconds=1800, maxsize=500)
 def get_tech_stack(url):
     try:
+        # builtwith fetches with urllib when it is not handed the page, following any
+        # redirect; give it the guarded response so it never fetches on its own.
+        response = safe_fetch(url)
         builtwith_limiter.acquire()
-        return builtwith.builtwith(url)
+        return builtwith.builtwith(url, headers=response.headers, html=response.text)
     except Exception as e:
         logger.debug(f"Could not detect technologies: {e}")
         return {}
@@ -194,11 +216,12 @@ def analyze_url(url, deep_scan=False):
 
         parsed_url = urlparse(url)
 
-        # SSRF guard: reject hostnames resolving to private/internal addresses.
-        if not _is_safe_host(parsed_url.hostname or ''):
+        # SSRF guard: the URL and every redirect it leads to must be a public target.
+        try:
+            response = safe_fetch(url, session=session, timeout=TIMEOUT_MEDIUM)
+        except UnsafeURLError as exc:
+            logger.warning('Blocked URL fetch of %s: %s', url, exc)
             return {'error': 'URL host resolves to a private or reserved address', 'url': url}
-
-        response = session.get(url, timeout=TIMEOUT_MEDIUM, allow_redirects=True)
 
         redirect_chain = []
         if response.history:
