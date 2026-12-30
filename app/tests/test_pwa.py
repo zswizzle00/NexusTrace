@@ -51,6 +51,16 @@ def main():
     for path, _ in versioned:
         case(f'/static/{path}' in listed, f'sw.js does not precache /static/{path}')
 
+    # Account and result pages are sent no-store; the Cache API would keep them anyway
+    # unless the worker checks. Static, but it pins the guard in place.
+    navigate = sw.split("request.mode === 'navigate'", 1)[-1].split('return;', 1)[0]
+    case('isStorable(response)' in navigate, 'navigations are cached without isStorable()')
+    case(re.search(r'function isStorable\(response\).*no-store\|private', sw, re.S) is not None,
+         'isStorable() does not refuse no-store and private responses')
+    account = client.get('/account')
+    case('no-store' in account.headers.get('Cache-Control', ''),
+         f'/account is not sent no-store: {account.headers.get("Cache-Control")!r}')
+
     manifest = json.loads(read('static', 'favicon_io', 'site.webmanifest'))
     meta = re.search(r'<meta name="theme-color" content="([^"]+)"', html)
     case(meta is not None, 'the page has no theme-color meta')
