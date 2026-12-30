@@ -35,6 +35,29 @@ identity_bp = Blueprint('identity', __name__)
 _EMAIL_RE = re.compile(r'^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$')
 
 
+# RFC 5321's limit on a forward path; no username either engine checks is longer.
+MAX_TARGET_LENGTH = 254
+
+# What the two modes actually accept. Both engines splice the target into per-site
+# URLs, and the worker receives it as an argv value, so the character set is the
+# control: no '/', '?', '#' or '%' that would steer a request to another path on a
+# checked site, no '<' or quotes, no whitespace, and no leading '-' that argparse in
+# the worker would read as an option.
+_USERNAME_RE = re.compile(r'^\w[\w.\-]*$')
+_STRICT_EMAIL_RE = re.compile(r'^[A-Za-z0-9._+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}$')
+
+
+def target_error(target):
+    """Why ``target`` cannot be scanned, or None when it can. ``target`` is stripped."""
+    if len(target) > MAX_TARGET_LENGTH:
+        return f'That is too long to be a username or e-mail address (the limit is {MAX_TARGET_LENGTH} characters).'
+    pattern = _STRICT_EMAIL_RE if detect_mode(target) == 'email' else _USERNAME_RE
+    if not pattern.match(target):
+        return ('Enter a single username (letters, digits, dot, dash or underscore) '
+                'or an e-mail address.')
+    return None
+
+
 def detect_mode(target):
     """'email' when the target is an e-mail address, otherwise 'username'."""
     return 'email' if _EMAIL_RE.match((target or '').strip()) else 'username'
@@ -75,6 +98,11 @@ def identity_scan_submit():
 
     if not target:
         flash('Enter a username or e-mail address to scan.', 'error')
+        return redirect(url_for('identity.identity_scan_form'))
+
+    error = target_error(target)
+    if error:
+        flash(error, 'error')
         return redirect(url_for('identity.identity_scan_form'))
 
     try:

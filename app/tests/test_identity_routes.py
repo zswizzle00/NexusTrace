@@ -265,6 +265,49 @@ def test_submitting_without_a_mode_field_still_works():
             identity_routes.run_identity_scan = original
 
 
+def test_target_is_validated_before_the_worker_runs():
+    """A 20,000-character string or a fragment of HTML went straight to the scanner
+    worker and to Hudson Rock. Only a username or an e-mail address may reach them."""
+    with Sandbox():
+        calls = []
+        original = identity_routes.run_identity_scan
+
+        def fake(target, mode='username', **kwargs):
+            calls.append(target)
+            return {'target': target, 'mode': mode, 'timed_out': False, 'error': None,
+                    'findings': [], 'engines': {}, 'breach': None,
+                    'summary': {'checked': 0, 'found': 0, 'corroborated': 0,
+                                'blocked': 0, 'unknown': 0}}
+
+        identity_routes.run_identity_scan = fake
+        try:
+            client = build().test_client()
+            for bad in ('a' * 20000,
+                        'a' * 255,
+                        'x' * 250 + '@example.com',
+                        '<script>alert(1)</script>',
+                        '<b>@example.com',
+                        'two words',
+                        '../../admin',
+                        'alice?tab=repos',
+                        '--mode',
+                        'tab\there',
+                        'nul\x00byte'):
+                calls.clear()
+                r = client.post('/identity_scan', data={'target': bad})
+                check(r.status_code == 302 and not calls,
+                      f'{bad[:40]!r} reached the scanner (status {r.status_code})')
+            for good in ('alice', 'j.smith-99', 'a_b', 'jörg', 'a' * 254,
+                         'a.b+tag@sub.example.co.uk'):
+                calls.clear()
+                client.post('/identity_scan', data={'target': good})
+                check(calls == [good], f'{good[:40]!r} was rejected')
+            form = client.get('/identity_scan').get_data(as_text=True)
+            check('maxlength="254"' in form, 'the target input has no maxlength')
+        finally:
+            identity_routes.run_identity_scan = original
+
+
 def main():
     test_form_renders()
     test_result_renders_and_shows_corroboration()
@@ -277,6 +320,7 @@ def main():
     test_negative_rows_are_collapsed_not_rendered()
     test_mode_is_derived_from_the_target()
     test_submitting_without_a_mode_field_still_works()
+    test_target_is_validated_before_the_worker_runs()
 
     if failures:
         print('FAIL:')
