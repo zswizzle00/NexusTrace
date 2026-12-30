@@ -8,12 +8,15 @@
 //
 // Bump CACHE_NAME whenever the precache list or caching logic changes; the activate
 // handler purges any cache whose name doesn't match.
-const CACHE_NAME = 'nexustrace-v12';
+const CACHE_NAME = 'nexustrace-v13';
 const PRECACHE_URLS = [
     '/static/css/tailwind.css',
     '/static/css/styles.css',
     '/static/css/app.css',
+    '/static/css/console.css',
+    '/static/js/shell.js',
     '/static/js/mobile.js',
+    '/static/js/ui.js',
     '/static/fonts/inter-latin-400-normal.woff2',
     '/static/fonts/inter-latin-600-normal.woff2',
     '/static/fonts/inter-latin-700-normal.woff2',

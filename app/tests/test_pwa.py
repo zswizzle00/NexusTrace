@@ -44,6 +44,13 @@ def main():
             os.utime(full, (before.st_atime, before.st_mtime))
         case(bumped != version, f'editing static/{path} does not change asset_v')
 
+    sw = read('static', 'sw.js')
+    precache = re.search(r'PRECACHE_URLS = \[(.*?)\];', sw, re.S)
+    case(precache is not None, 'sw.js has no PRECACHE_URLS list')
+    listed = set(re.findall(r"'([^']+)'", precache.group(1))) if precache else set()
+    for path, _ in versioned:
+        case(f'/static/{path}' in listed, f'sw.js does not precache /static/{path}')
+
     manifest = json.loads(read('static', 'favicon_io', 'site.webmanifest'))
     meta = re.search(r'<meta name="theme-color" content="([^"]+)"', html)
     case(meta is not None, 'the page has no theme-color meta')
