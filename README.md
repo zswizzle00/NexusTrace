@@ -1,6 +1,6 @@
 # NexusTrace
 
-**Open-source threat intelligence and OSINT analysis platform.** Submit an IP, domain, URL, file, hash, e-mail (`.eml`), or user agent string and get enriched context from across the threat intelligence ecosystem, all in one dashboard.
+**Open-source threat intelligence and OSINT analysis platform.** Submit an IP, domain, URL, file, hash, e-mail (`.eml`), phone number, username, or user agent string and get enriched context from across the threat intelligence ecosystem, all in one dashboard.
 
 Built for security analysts, incident responders, and researchers who need fast, cross-referenced context on indicators of compromise without jumping between a dozen tools.
 
@@ -20,6 +20,7 @@ Built for security analysts, incident responders, and researchers who need fast,
 - Open ports, detected software and associated CVEs (Shodan InternetDB, **no API key
   required**): the same source as the keyed Shodan card above, thinner but always available
 - Forum spam reports and Tor exit detection (StopForumSpam, **no API key required**)
+- Abuse contact for the address's network (RIPEstat, **no API key required**)
 - Threat intelligence pulses (AlienVault OTX) and IOC cross-reference (ThreatFox, URLhaus)
 - Batch analysis: upload a CSV/XLSX/TXT of IPs and get an enriched CSV back
 
@@ -68,6 +69,30 @@ Built for security analysts, incident responders, and researchers who need fast,
 - Defanged IOC extraction with copy-all, and a heuristic verdict with explicit signals
 - Only parsed findings are ever stored: the raw message, body, and attachment bytes are not
 
+### Phone Number Analysis
+- Offline metadata from `phonenumbers` (libphonenumber): validity, number type, region,
+  timezones and the original range holder, computed on the server and sent nowhere
+- US and Canadian prefix data from LocalCallingGuide (**no API key required**): the
+  operating company and whether it is an ILEC, CLEC or wireless carrier, the only free
+  signal that separates a landline from a mobile or VOIP reseller in the NANP
+- Crowd spam reports from SkipCalls (**no API key required**), shown as reports with
+  their category, never as a verdict
+- FTC Do Not Call complaint history from a local store (optional, see below)
+- Nothing is stored: the result is rendered once and never written to disk
+- An E.164 number (`+15551234567`) entered in the main search box goes straight here
+
+### Identity Scan (username or e-mail)
+- Checks a username or e-mail address for accounts across hundreds of sites with
+  [Sherlock](https://github.com/sherlock-project/sherlock) and
+  [user-scanner](https://pypi.org/project/user-scanner/), both **no API key required**;
+  the mode is picked from the target, since a username cannot contain `@`
+- Infostealer exposure from Hudson Rock's free OSINT endpoint
+- Each scan has a 70-second budget and at most two run at once; the engines run in a
+  separate worker process that is killed at the deadline
+- Results are stored and reachable only by their direct link (there is no listing
+  page), and can be deleted from the result page
+- An e-mail address entered in the main search box opens the identity scan form
+
 ### Community Reporting
 - Queue an indicator or a re-attached malware sample for submission to abuse.ch
   (MalwareBazaar / ThreatFox) directly from a result page
@@ -76,8 +101,11 @@ Built for security analysts, incident responders, and researchers who need fast,
 
 ### Data Governance
 - Every result page shows exactly which third parties a lookup reaches and what it sends them
-- Records (scans, e-mail analyses) can be deleted on demand from their own result page
-- 30-day default retention for stored analysis records
+- Records (URL scans, e-mail analyses, identity scans) can be deleted on demand from
+  their own result page
+- 30-day default retention for stored analysis records, enforced by
+  `scripts/purge_data.py` (a systemd timer in `deploy/systemd/`)
+- A privacy page at `/privacy`, linked from the footer
 
 ### Accounts (optional)
 - Sign in with GitHub or Google and save your own VirusTotal API key, so lookups use your
@@ -222,8 +250,14 @@ deployment with an empty `.env` still returns useful results:
 | RDAP | Domain | Registration date, registrar, status |
 | Internet Archive | Domain | First archived capture |
 | crt.sh | Domain | Subdomains from certificate transparency |
+| RIPEstat | IP | Abuse contact for the network |
 | CIRCL hashlookup, Team Cymru MHR | Hash | Known-file and malware-hash lookups |
+| libphonenumber (offline) | Phone | Validity, type, region, timezone, range holder |
+| LocalCallingGuide | Phone | US/Canada prefix carrier and carrier type |
+| SkipCalls | Phone | Crowd spam reports |
 | FTC Do Not Call (local) | Phone | Complaint count, dates, subjects, robocall flag |
+| Sherlock, user-scanner | Identity | Accounts registered to a username or e-mail |
+| Hudson Rock | Identity | Infostealer exposure |
 
 ### FTC Do Not Call complaints (optional)
 
@@ -239,7 +273,8 @@ Dry run is the default; `--yes` is what writes. The data is US public domain, pu
 every business day. It lands in `data/phone_reports.db` (git-ignored) and the store prunes
 itself to `--max-age-days`, default 365.
 
-`deploy/systemd/` carries a timer for the daily run, installed by `install.sh`. The
+`deploy/systemd/` carries a timer for the daily run, installed by
+`deploy/systemd/install.sh`. The
 initial backfill is roughly 250 requests against a public service and takes several
 minutes, so it stays a deliberate operator action rather than something a timer does on
 your behalf.
@@ -441,6 +476,9 @@ uv run gunicorn --bind 0.0.0.0:5050 --workers 1 --threads 8 --worker-class gthre
 | [CIRCL hashlookup](https://www.circl.lu/services/hashlookup/) | NSRL-backed hash reputation |
 | [Team Cymru](https://team-cymru.com/) | Malware Hash Registry + ASN lookup |
 | [crt.sh](https://crt.sh/) | Certificate transparency logs |
+| [GreyNoise](https://www.greynoise.io/), [Shodan InternetDB](https://internetdb.shodan.io/), [StopForumSpam](https://www.stopforumspam.com/), [RIPEstat](https://stat.ripe.net/) | Keyless IP context |
+| [LocalCallingGuide](https://localcallingguide.com/), [SkipCalls](https://skipcalls.com/), [FTC Do Not Call](https://www.ftc.gov/policy-notices/open-government/data-sets/do-not-call-data) | Phone number context |
+| [Sherlock](https://github.com/sherlock-project/sherlock), [user-scanner](https://pypi.org/project/user-scanner/), [Hudson Rock](https://www.hudsonrock.com/) | Identity scan |
 | [CyberChef](https://github.com/gchq/CyberChef) | Data transformation (GCHQ) |
 
 ---
