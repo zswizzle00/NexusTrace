@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% from "_page.html" import page_header %}
+
+{% block title %}{{ title }} | NexusTrace{% endblock %}
+
+{# Shared by the 404, 405 and 500 handlers in create_app(). Says nothing about why a
+   path is missing, so a 404 for a console path reads the same as any other. #}
+{% block content %}
+<div class="nt-page">
+  {{ page_header(title, description) }}
+
+  <div class="flex flex-wrap gap-3">
+    <a href="{{ url_for('home.home') }}" class="btn btn-primary btn-compact rounded-lg">New search</a>
+  </div>
+</div>
+{% endblock %}
