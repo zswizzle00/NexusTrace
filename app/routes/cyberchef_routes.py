@@ -8,6 +8,12 @@ logger = logging.getLogger(__name__)
 
 SAFE_FILENAME_PATTERN = re.compile(r'^[a-zA-Z0-9_-]{1,50}$')
 
+# Anyone with a session can save a recipe, and every recipe is one shared file on disk.
+# Uncapped, the 50 MB request limit let one visitor write 50 MB per request under
+# unlimited names (verified: a 5 MB body was saved as-is), which fills the data volume.
+MAX_RECIPE_BYTES = 64 * 1024
+MAX_RECIPES = 200
+
 
 def sanitize_filename(name):
     """Sanitize a filename to prevent path traversal. None if unusable."""
@@ -29,7 +35,8 @@ def is_safe_path(base_dir, filepath):
 def register_cyberchef_routes(app):
     cyberchef_bp = Blueprint('cyberchef_tab', __name__)
 
-    recipes_dir = os.path.realpath(os.path.join(app.root_path, '..', 'data', 'cyberchef_recipes'))
+    recipes_dir = os.path.realpath(os.environ.get('NEXUSTRACE_RECIPES_DIR')
+                                   or os.path.join(app.root_path, '..', 'data', 'cyberchef_recipes'))
     try:
         os.makedirs(recipes_dir, exist_ok=True)
     except PermissionError:
@@ -63,6 +70,8 @@ def register_cyberchef_routes(app):
 
     @cyberchef_bp.route('/api/cyberchef/recipes', methods=['POST'])
     def save_recipe():
+        if request.content_length is None or request.content_length > MAX_RECIPE_BYTES:
+            return jsonify({'error': f'Recipe must be under {MAX_RECIPE_BYTES // 1024} KB'}), 413
         data = request.get_json(silent=True)
         if not isinstance(data, dict) or not isinstance(data.get('name'), str):
             return jsonify({'error': 'Recipe name is required'}), 400
@@ -77,6 +86,14 @@ def register_cyberchef_routes(app):
         if not is_safe_path(recipes_dir, filepath):
             logger.warning(f"Path traversal attempt blocked: {data['name']}")
             return jsonify({'error': 'Invalid recipe name'}), 400
+
+        if not os.path.exists(filepath):
+            try:
+                count = sum(1 for name in os.listdir(recipes_dir) if name.endswith('.json'))
+            except OSError:
+                count = 0
+            if count >= MAX_RECIPES:
+                return jsonify({'error': 'The recipe store is full'}), 507
 
         try:
             with open(filepath, 'w') as f:
