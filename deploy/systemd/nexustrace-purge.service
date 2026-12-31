@@ -11,7 +11,10 @@ WorkingDirectory=/opt/NexusTrace
 Environment=HOME=/home/%i
 # --yes is what makes this actually delete. Drop it to run the timer in report-only
 # mode while you decide on the retention window.
-ExecStart=/usr/bin/env uv run python scripts/purge_data.py --max-age-days 30 --yes
+# --no-sync: purge_data.py uses only the standard library. Without it, uv tries to
+# update .venv to match uv.lock after every dependency bump, ProtectSystem=strict
+# makes that a read-only error, and the sweep stops running.
+ExecStart=/usr/bin/env uv run --no-sync python scripts/purge_data.py --max-age-days 30 --yes
 Nice=10
 IOSchedulingClass=idle
 # It only ever writes inside data/, so everything else can be read-only.
