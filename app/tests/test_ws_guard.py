@@ -146,8 +146,11 @@ def main():
         else:
             if ws_route.connected:
                 failures.append(f'handler({url!r}) DIALED a blocked target  [{note}]')
-            if ws_route.closed is None:
-                failures.append(f'handler({url!r}) did not close a blocked route  [{note}]')
+            # A sync close() from this handler deadlocks Playwright's event loop and
+            # held a scan slot forever (verified on a real Chromium); see
+            # _install_websocket_guard.
+            if ws_route.closed is not None:
+                failures.append(f'handler({url!r}) called close() on a blocked route  [{note}]')
             if len(scan['blocked_requests']) != 1:
                 failures.append(
                     f'handler({url!r}) recorded {scan["blocked_requests"]!r}, expected one block  [{note}]'
@@ -162,8 +165,6 @@ def main():
         def connect_to_server(self):
             raise RuntimeError('socket already gone')
 
-        def close(self, code=None, reason=None):
-            raise RuntimeError('socket already gone')
 
     for url in ('wss://example.com/socket', 'ws://127.0.0.1/socket'):
         scan = {'blocked_requests': []}

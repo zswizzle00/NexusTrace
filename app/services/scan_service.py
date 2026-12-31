@@ -754,16 +754,21 @@ def _install_websocket_guard(context, scan: dict, resolver, seen_blocks: set) ->
     """Close the WebSocket gap `_install_fetch_guard` cannot reach. Blocking means never
     calling `connect_to_server()` - the outbound connection is made only once that is
     called, so an unsafe target is never dialed.
+
+    **Never call ``ws_route.close()`` here.** Playwright (verified on 1.61) runs a sync
+    ``route_web_socket`` handler directly on its event loop, not in a greenlet like
+    ``context.route`` handlers, and the sync ``close()`` waits on that same loop: it
+    deadlocks. The scan deadline cannot free it either, because killing Chromium does not
+    answer a call that is waiting on the driver, so one ``new WebSocket('ws://127.0.0.1/')``
+    on a scanned page held a request thread and a scan slot forever, and two such pages
+    stopped the scanner. Returning without ``connect_to_server()`` leaves the socket mocked
+    by Playwright: the page sees it open, and nothing is dialed.
     """
     def ws_handler(ws_route):
         try:
             _validate_ws_target(ws_route.url, resolver)
         except UnsafeURLError as exc:
             _record_block(scan, seen_blocks, ws_route.url, str(exc))
-            try:
-                ws_route.close(code=1008, reason='blocked')
-            except Exception:
-                pass
             return
         try:
             ws_route.connect_to_server()
