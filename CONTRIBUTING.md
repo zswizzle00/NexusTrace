@@ -37,24 +37,32 @@ Thank you for your interest in contributing to NexusTrace! This document provide
 
 5. **Run tests**
    ```bash
-   uv run python app/tests/test_ipv6_otx.py
-   uv run python app/tests/test_endpoints.py
+   for t in app/tests/test_*.py; do
+     [ "$t" = app/tests/test_endpoints.py ] && continue
+     uv run python "$t" || echo "FAILED: $t"
+   done
    ```
+
+   Each test file is a plain script, run directly rather than through pytest.
+   `app/tests/test_endpoints.py` is skipped above because it needs a running server
+   (`./start.sh`, or point `NEXUSTRACE_BASE_URL` at one).
 
 ## Development Workflow
 
 ### Branching Strategy
 
-- `main` - Stable production code
-- `latest-version` - Latest development version
-- Feature branches - `feature/your-feature-name`
-- Bugfix branches - `bugfix/your-bugfix-name`
+- `latest-version` is the default branch and the only long-lived one. There is no `main`.
+- Work on a short-lived branch cut from `latest-version`, named after the change type:
+  `feat/...`, `fix/...`, `chore/...` or `deps/...`.
+- Pull requests target `latest-version` and are squash-merged, so each lands as one
+  commit whose message is the PR title.
 
 ### Making Changes
 
 1. **Create a new branch**
    ```bash
-   git checkout -b feature/your-feature-name
+   git checkout latest-version && git pull
+   git checkout -b feat/your-change
    ```
 
 2. **Make your changes**
@@ -65,29 +73,37 @@ Thank you for your interest in contributing to NexusTrace! This document provide
 
 3. **Test your changes**
    ```bash
-   # Run all tests
-   uv run python app/tests/test_ipv6_otx.py
+   # Run every test file except the live-server one
+   for t in app/tests/test_*.py; do
+     [ "$t" = app/tests/test_endpoints.py ] && continue
+     uv run python "$t" || echo "FAILED: $t"
+   done
+
+   # With the development server running (./start.sh), the endpoint smoke test
    uv run python app/tests/test_endpoints.py
-   
-   # Run development server
-   ./start.sh
    ```
 
 4. **Commit your changes**
+
+   Use [Conventional Commits](https://www.conventionalcommits.org/) with a scope, for
+   example `fix(scanner): ...` or `docs(readme): ...`. The PR title follows the same
+   format, because it becomes the squashed commit message.
    ```bash
-   git add .
-   git commit -m "Clear, descriptive commit message"
+   git add <files>
+   git commit -m "feat(phone): describe the change"
    ```
 
 5. **Push to your branch**
    ```bash
-   git push origin feature/your-feature-name
+   git push origin feat/your-change
    ```
 
 6. **Create a pull request**
-   - Go to https://github.com/zswizzle00/NexusTrace/pulls
-   - Click "New Pull Request"
+   - Open a pull request against `latest-version` at https://github.com/zswizzle00/NexusTrace/pulls
    - Provide a clear description of your changes
+   - The `lockfile` workflow fails the PR if `uv.lock` or `requirements.txt` is out of
+     sync; after `uv add`, run `uv lock` and
+     `uv export --no-dev --no-hashes -o requirements.txt`
 
 ## Code Style Guidelines
 
@@ -124,13 +140,21 @@ Thank you for your interest in contributing to NexusTrace! This document provide
 
 ### Running Tests
 
-```bash
-# Run all tests
-uv run python app/tests/test_ipv6_otx.py
-uv run python app/tests/test_endpoints.py
+Tests live in `app/tests/` as standalone scripts: each one exits non-zero on failure.
 
-# Run specific test file
-uv run python app/tests/test_ipv6_otx.py
+```bash
+# Run all tests except the live-server one
+for t in app/tests/test_*.py; do
+  [ "$t" = app/tests/test_endpoints.py ] && continue
+  uv run python "$t" || echo "FAILED: $t"
+done
+
+# Run a specific test file
+uv run python app/tests/test_url_guard.py
+
+# Endpoint smoke test: needs a running server (./start.sh), default
+# http://localhost:5050, override with NEXUSTRACE_BASE_URL
+uv run python app/tests/test_endpoints.py
 ```
 
 ## Documentation Guidelines
@@ -173,7 +197,6 @@ uv run python app/tests/test_ipv6_otx.py
 - Update documentation
 - Follow code style guidelines
 - Add tests for new functionality
-- Update CHANGELOG if applicable
 
 ### Pull Request Description
 
@@ -225,9 +248,6 @@ uv run python app/tests/test_ipv6_otx.py
 
 ## Recognition
 
-Contributors will be recognized in:
-- CONTRIBUTORS.md file
-- Release notes
-- Project documentation
+Contributors are credited through the git history of their merged pull requests.
 
 Thank you for contributing to NexusTrace!
