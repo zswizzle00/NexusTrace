@@ -2,182 +2,73 @@
 
 ## Supported Versions
 
-Currently supported versions of NexusTrace:
-
-| Version | Supported |
-|---------|-----------|
-| Latest version on `latest-version` branch | Yes |
-| Older versions | No |
+Only the current `latest-version` branch, which is what nexustrace.net runs, receives
+security fixes. There are no versioned releases or backports.
 
 ## Reporting a Vulnerability
 
-### How to Report
-
-**Do not report security vulnerabilities publicly.** Instead, send them directly to the maintainer:
+**Do not open a public issue for a vulnerability.** Email the maintainer instead:
 
 - **Email:** zackmckone@icloud.com
 - **Subject:** Security Vulnerability in NexusTrace
 
-### What to Include
+Please include what the issue is, how to reproduce it, what an attacker gains, and any fix
+you suggest. This is a one-person project, so these are aims rather than guarantees: an
+acknowledgement within a few days, and a fix as soon as one is practical, sooner for
+anything that exposes stored data or credentials. With your permission you will be
+credited in the commit or pull request that fixes it.
 
-Please include the following information in your report:
+Please test only against your own instance (see the README for running one), never
+against nexustrace.net, and do not run automated scanners against the live site.
 
-- Description of the vulnerability
-- Steps to reproduce the vulnerability
-- Potential impact of the vulnerability
-- Any suggested fixes or mitigations
-- Your contact information for follow-up
+## What the App Does Today
 
-### Response Timeline
+These are the controls that exist in the code, so you can judge them rather than take a
+checklist on trust.
 
-- **Initial Response:** Within 48 hours
-- **Detailed Assessment:** Within 1 week
-- **Fix Timeline:** Depends on severity and complexity
+- **CSRF:** Flask-WTF protects every state-changing browser route. The enrichment API is
+  exempt and authenticates with an `X-API-Key` header instead.
+- **Security headers:** Flask-Talisman sends a Content Security Policy,
+  `X-Content-Type-Options`, a referrer policy and a permissions policy. The policy still
+  allows `'unsafe-inline'` scripts and styles because templates carry inline blocks;
+  CyberChef's routes get a looser policy of their own. The app does not send HSTS; that
+  is left to Cloudflare.
+- **Sessions:** cookies are `HttpOnly` and `SameSite=Lax`, and `Secure` when
+  `SECURE_COOKIES=true`. A sign-in lasts at most 24 hours.
+- **Operator console:** registered only in a separate `NEXUSTRACE_ROLE=admin` process,
+  answers only direct requests from private, loopback and Tailscale addresses, and needs
+  `ADMIN_TOKEN` or a verified Cloudflare Access identity (see `docs/admin.md`).
+- **URL scanner:** `app/utils/url_guard.py` refuses non-public targets on every request
+  Chromium makes. It cannot pin DNS, so a rebinding race remains possible; egress
+  filtering on the host is the complete fix.
+- **Abuse limits:** per-IP throttling and probe blocking in nginx and in the app,
+  per-provider rate limits on outbound lookups, a 50 MB request body limit, and a cap on
+  the public abuse.ch submission queue. Nothing is sent to abuse.ch without an operator's
+  approval.
+- **Proxy headers:** the app trusts only the `X-Forwarded-For` and `X-Forwarded-Proto`
+  headers that nginx sets.
 
-### Coordinated Disclosure
+## Known Gaps
 
-We follow responsible disclosure practices:
+- No automated security scanning runs in CI. The only workflow checks that `uv.lock` and
+  `requirements.txt` agree. Dependabot raises pull requests for vulnerable dependencies,
+  and `uvx pip-audit -r requirements.txt` is run by hand.
+- No external audit or penetration test has been done.
+- Most browser routes are anonymous by design, so the activity log, not authentication,
+  is the record of who did what.
 
-1. Acknowledge receipt of your report
-2. Work with you to understand and validate the issue
-3. Develop and test a fix
-4. Coordinate release of fix and disclosure
-5. Credit you in the release notes (if desired)
+## How Fixes Are Published
 
-## Security Best Practices
+There is no changelog and there are no release announcements. Security fixes land on
+`latest-version` with a `fix(security)`, `fix(deps)` or similarly scoped commit message,
+and are deployed from there. Watch the repository to follow them.
 
-### For Users
+## Running Your Own Instance
 
-- Keep NexusTrace updated to the latest version
-- Use strong, unique API keys
-- Enable HTTPS in production
-- Review and restrict API key permissions
-- Monitor usage logs for suspicious activity
-- Keep dependencies updated
-
-### For Developers
-
-- Never commit API keys or secrets
-- Use environment variables for sensitive data
-- Follow OWASP security guidelines
-- Implement proper input validation
-- Use parameterized queries to prevent SQL injection
-- Enable security headers (CSP, HSTS, etc.)
-- Implement rate limiting
-- Log security events appropriately
-
-### For Deployment
-
-- Use HTTPS/TLS for all connections
-- Implement proper authentication and authorization
-- Use Cloudflare WAF or similar protection
-- Keep systems and dependencies updated
-- Implement proper logging and monitoring
-- Use secrets management (Vault, Docker Secrets, etc.)
-- Regular security audits and penetration testing
-
-## Known Security Considerations
-
-### Current Security Features
-
-- CSRF protection via Flask-WTF
-- Security headers via Flask-Talisman
-- Rate limiting for API endpoints
-- Input validation and sanitization
-- Secure session management
-- API key authentication for enrichment endpoints
-
-### Areas for Improvement
-
-- Enhanced input validation for SSRF prevention
-- Comprehensive security testing suite
-- Advanced rate limiting per user
-- Security audit and penetration testing
-- Dependency vulnerability scanning
-
-## Security Updates
-
-### How Updates Are Handled
-
-- Security updates are released as soon as possible
-- Critical vulnerabilities are addressed immediately
-- Updates are announced via GitHub releases
-- Security advisories are published for critical issues
-
-### Staying Informed
-
-- Watch the GitHub repository for releases
-- Subscribe to security advisories
-- Review CHANGELOG for security updates
-- Follow security best practices
-
-## Dependency Security
-
-### Managing Dependencies
-
-- Dependencies are managed with `uv`
-- Regular updates for security patches
-- Vulnerability scanning recommended
-- Review dependencies before adding
-
-### Recommended Tools
-
-- `pip-audit`: Check for known vulnerabilities
-- `safety`: Security linting for Python
-- `bandit`: Security linter for Python code
-
-## Security Testing
-
-### Automated Testing
-
-- Unit tests for security-critical functions
-- Integration tests for API security
-- Automated security scanning in CI/CD
-
-### Manual Testing
-
-- Regular security reviews
-- Penetration testing
-- Code reviews with security focus
-
-## Incident Response
-
-### Security Incident Process
-
-1. **Detection**: Identify potential security incident
-2. **Assessment**: Evaluate severity and impact
-3. **Containment**: Limit damage if possible
-4. **Eradication**: Remove threat or vulnerability
-5. **Recovery**: Restore normal operations
-6. **Lessons Learned**: Document and improve processes
-
-### Contact for Incidents
-
-- **Email:** zackmckone@icloud.com
-- **Subject:** Security Incident (NexusTrace)
-
-## Compliance
-
-NexusTrace is designed to help with security research and threat intelligence. Users should:
-
-- Use only for legitimate security purposes
-- Respect terms of service of integrated APIs
-- Follow applicable laws and regulations
-- Obtain proper authorization before testing
-- Report vulnerabilities responsibly
-
-## Additional Resources
-
-- [OWASP Top 10](https://owasp.org/www-project-top-ten/)
-- [CWE Top 25](https://cwe.mitre.org/top25/)
-- [Security Guidelines](https://github.com/zswizzle00/NexusTrace/blob/main/docs/security.md)
-
-## Questions
-
-If you have questions about security that don't involve reporting a vulnerability:
-
-- Open a GitHub Discussion
-- Email: zackmckone@icloud.com
-- Subject: Security Question (NexusTrace)
-
-Thank you for helping keep NexusTrace secure!
+- Keep API keys and `SECRET_KEY` in `.env`, which is never committed. Set a real
+  `SECRET_KEY`; without one every restart signs everyone out.
+- Put the app behind TLS and set `SECURE_COOKIES=true`.
+- Publish only the reverse proxy to the network. If the app's own port is reachable,
+  clients can set forwarded-IP headers themselves.
+- Never route `/admin` through the public proxy.
+- Rebuild the image regularly to pick up base-image and dependency fixes.

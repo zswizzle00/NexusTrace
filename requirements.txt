@@ -60,7 +60,7 @@ easygui==0.98.3
     # via oletools
 et-xmlfile==2.0.0
     # via openpyxl
-filelock==4.2.4
+filelock==4.3.0
     # via tldextract
 flask==3.1.3
     # via
@@ -156,8 +156,6 @@ pandas==2.2.1
 pcodedmp==1.2.6
     # via oletools
 phonenumbers==9.0.39
-    # via nexustrace
-pillow==13.0.0
     # via nexustrace
 playwright==1.61.0
     # via nexustrace

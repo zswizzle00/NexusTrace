@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from ..utils.rate_limiter import RateLimiter
 from ..utils.cache import timed_lru_cache
 from ..utils.constants import TIMEOUT_SHORT, TIMEOUT_MEDIUM, TIMEOUT_LONG
+from ..utils.url_guard import UnsafeURLError, validate_target
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +100,14 @@ def get_dns_records(domain):
 
 @timed_lru_cache(seconds=1800, maxsize=500)
 def get_ssl_info(domain):
+    # A public domain can resolve to a private address (split-horizon names, or a record
+    # set on purpose), and this connects from inside the deployment, so the same guard as
+    # the URL scanner applies: no TLS handshake with a LAN, loopback or metadata host.
+    try:
+        validate_target(f'https://{domain}/')
+    except UnsafeURLError as exc:
+        logger.info('Skipped SSL lookup for %s: %s', domain, exc)
+        return None
     try:
         context = ssl.create_default_context()
         with socket.create_connection((domain, 443), timeout=TIMEOUT_SHORT) as sock:

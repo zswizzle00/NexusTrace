@@ -22,10 +22,16 @@ submission_bp = Blueprint('submission', __name__)
 # When the store is absent the buttons must not render at all - a control that 500s is
 # worse than no control - which is what the `submissions_enabled` global below gates on.
 try:
-    from ..services.submissions import queue_ioc, queue_sample
+    from ..services.submissions import QueueFull, queue_ioc, queue_sample
 except Exception:
     queue_ioc = None
     queue_sample = None
+
+    class QueueFull(Exception):
+        pass
+
+_QUEUE_FULL = ('The submission queue is full until an operator reviews it. '
+               'Nothing was queued; try again later.')
 
 MAX_INDICATORS = 25
 MAX_INDICATOR_LENGTH = 2048
@@ -215,6 +221,9 @@ def submit_queue():
             comment=comment,
             anonymous=_anonymous(request.form),
         )
+    except QueueFull as exc:
+        logger.warning('Refused an IOC submission: %s', exc)
+        return _error(_QUEUE_FULL, 503)
     except Exception:
         logger.exception('Failed to queue an IOC submission')
         return _error('The submission could not be queued. Nothing was sent.', 500)
@@ -261,6 +270,9 @@ def submit_sample():
             delivery_method=delivery,
             anonymous=_anonymous(request.form),
         )
+    except QueueFull as exc:
+        logger.warning('Refused a sample submission: %s', exc)
+        return _error(_QUEUE_FULL, 503)
     except Exception:
         logger.exception('Failed to queue a sample submission')
         return _error('The submission could not be queued. Nothing was sent.', 500)

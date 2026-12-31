@@ -469,6 +469,37 @@ def test_try_acquire():
     print('  PASS  non-blocking refusal, window recovery, acquire unchanged')
 
 
+def test_limiter_ignores_wall_clock():
+    print('\nRateLimiter and a wall-clock step:')
+    from app.utils import rate_limiter
+    import datetime as real_datetime
+
+    class SteppedBack(real_datetime.datetime):
+        """The wall clock an hour behind, as after an NTP step or a manual change."""
+        @classmethod
+        def now(cls, tz=None):
+            return real_datetime.datetime.now(tz) - timedelta(hours=1)
+
+    limiter = RateLimiter(max_requests=1, time_window=timedelta(seconds=1))
+    eq(limiter.try_acquire(), True, 'the first token is granted')
+    saved_datetime = getattr(rate_limiter, 'datetime', None)
+    saved_time = time.time
+    rate_limiter.datetime = SteppedBack
+    time.time = lambda: saved_time() - 3600
+    try:
+        granted, wait = limiter._take()
+    finally:
+        time.time = saved_time
+        if saved_datetime is None:
+            del rate_limiter.datetime
+        else:
+            rate_limiter.datetime = saved_datetime
+    eq(granted, False, 'the window still holds after the step')
+    ok(0 <= wait <= 1.0, 'the wait is bounded by the window, not by the clock step',
+       f'{wait:.1f}s')
+    print('  PASS  a wall-clock step back cannot stretch the wait past the window')
+
+
 def test_virustotal_rate_limited():
     print('\nVirusTotal rate_limited path:')
     saved_limiter = hash_service.virustotal_limiter
@@ -587,6 +618,7 @@ def main():
     test_service_mhr_dns()
     test_service_circl_http()
     test_try_acquire()
+    test_limiter_ignores_wall_clock()
     test_virustotal_rate_limited()
     test_no_key_is_still_skipped()
     test_state_is_rendered()

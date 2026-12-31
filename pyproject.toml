@@ -8,7 +8,6 @@ dependencies = [
     "Flask==3.1.3",
     "requests==2.34.2",
     "python-dotenv==1.2.4",
-    "Pillow==13.0.0",
     "ipinfo==2.0.0",
     "pandas==2.2.1",
     "openpyxl==3.1.2",
@@ -87,6 +86,14 @@ dependencies = [
 [project.optional-dependencies]
 gcs = [
     "google-cloud-storage==3.13.0",
+]
+
+# Synced by `uv sync` but left out of `uv export --no-dev`, so out of requirements.txt and
+# the Docker image. Pillow is only for icon_tools/, which regenerates the favicons on a
+# workstation; nothing the app serves imports it, so a Pillow advisory need not ship.
+[dependency-groups]
+dev = [
+    "Pillow==13.0.0",
 ]
 
 # No [build-system] table on purpose: NexusTrace is a deployable application, not an

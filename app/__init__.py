@@ -18,11 +18,13 @@ def create_app():
         template_folder=os.path.join(project_root, 'templates')
     )
 
-    # Trust exactly one upstream hop (nginx). Without this, client IPs, HTTPS
-    # detection, and external URL generation are wrong behind the proxy; harmless
-    # in direct dev runs, which send no forwarded headers.
+    # Trust exactly one upstream hop (nginx), and only for the headers nginx.conf itself
+    # sets: X-Forwarded-For and X-Forwarded-Proto. nginx already passes the original Host
+    # through, and it forwards any X-Forwarded-Host or X-Forwarded-Prefix the client sent
+    # untouched, so trusting those let a visitor choose the host and path prefix of every
+    # generated URL: `X-Forwarded-Prefix: //evil.example` turned a redirect into one off-site.
     from werkzeug.middleware.proxy_fix import ProxyFix
-    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
 
     secret_key = os.getenv('SECRET_KEY')
     if not secret_key or secret_key == 'your-secret-key-here':
