@@ -395,7 +395,12 @@ def test_summary_counts():
                   'a', encoding='utf-8') as handle:
             handle.write('{not json\n')
         entries = activity.read_entries(days=2)
-        check(len(entries) == 6, f'read_entries returned {len(entries)}, expected 6')
+        # The 30-hour-old record lives in yesterday's UTC day-file only after 06:00 UTC;
+        # before that it is two day-files back and outside days=2.
+        old_day = activity._day_of(activity._stamp(datetime.now(timezone.utc) - timedelta(hours=30)))
+        expected = 6 if old_day in set(activity._iter_days(2)) else 5
+        check(len(entries) == expected,
+              f'read_entries returned {len(entries)}, expected {expected}')
         check(entries[0]['ts'] >= entries[-1]['ts'], 'read_entries is not newest-first')
 
 
