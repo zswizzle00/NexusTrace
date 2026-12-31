@@ -265,6 +265,18 @@ def checked_addresses(host: str, *, resolver: Resolver | None = None) -> list[st
     return list(dict.fromkeys(str(ip) for ip in candidates))
 
 
+def is_internal_name(host: str, *, resolver: Resolver | None = None) -> bool:
+    """True when ``host`` is a blocked name, a non-global literal, or resolves (through this
+    deployment's resolver) to any non-global address. A name that does not resolve at all
+    is not internal: an unregistered domain is still a fair WHOIS question."""
+    try:
+        checked_addresses(host, resolver=resolver)
+        return False
+    except UnsafeURLError as exc:
+        cause = exc.__cause__
+        return not isinstance(cause, (OSError, UnicodeError)) and 'no addresses' not in str(exc)
+
+
 def connect_checked(host: str, port: int, timeout: float | None = None, *,
                     resolver: Resolver | None = None,
                     source_address=None) -> socket.socket:

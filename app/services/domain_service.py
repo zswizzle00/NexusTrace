@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from ..utils.rate_limiter import RateLimiter
 from ..utils.cache import timed_lru_cache
 from ..utils.constants import TIMEOUT_SHORT, TIMEOUT_MEDIUM, TIMEOUT_LONG
-from ..utils.url_guard import UnsafeURLError, connect_checked, validate_target
+from ..utils.url_guard import UnsafeURLError, connect_checked, is_internal_name, validate_target
 
 logger = logging.getLogger(__name__)
 
@@ -231,6 +231,19 @@ def get_talos_reputation(domain):
     }
 
 
+def _refuse_internal(domain, results):
+    """True (and a note in ``results``) when ``domain`` is answered with a private address
+    by this deployment's resolver. Every lookup below goes through that resolver, which on
+    a home or office network also serves LAN names: a visitor asking for 'nas.lan' got its
+    LAN address back as ip_address, plus its internal A/TXT/MX records. Same rule as
+    email_service.is_enrichable_host."""
+    if not is_internal_name(domain):
+        return False
+    logger.info('Skipped domain lookups for %s: resolves to a private address', domain)
+    results.setdefault('errors', []).append('This name resolves to a private address; not looked up.')
+    return True
+
+
 @timed_lru_cache(seconds=900, maxsize=500)
 def get_domain_info(domain):
     results = {
@@ -246,6 +259,8 @@ def get_domain_info(domain):
         'talos_reputation': None,
         'errors': []
     }
+    if _refuse_internal(domain, results):
+        return results
 
     try:
         # Phase 1: fast, essential lookups.
@@ -326,6 +341,8 @@ def get_domain_info_quick(domain):
         'ip_address': None,
         'email_security': {'spf': [], 'dkim': [], 'dmarc': []},
     }
+    if _refuse_internal(domain, results):
+        return results
 
     try:
         with ThreadPoolExecutor(max_workers=3) as executor:
