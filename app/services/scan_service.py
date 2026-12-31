@@ -18,6 +18,7 @@ import dns.reversename
 import dns.exception
 
 from ..utils.iocs import extract_iocs
+from .scan_egress import LAUNCH_ARGS as EGRESS_LAUNCH_ARGS, EgressProxy
 from ..utils.storage import store
 from ..utils.url_guard import (
     UnsafeURLError,
@@ -531,6 +532,13 @@ def _strip_cross_origin_secrets(headers: dict | None, from_url: str, to_url: str
     return {k: v for k, v in headers.items() if k.lower() not in ('authorization', 'cookie')}
 
 
+def _is_loopback(address: str | None) -> bool:
+    try:
+        return ipaddress.ip_address(str(address)).is_loopback
+    except ValueError:
+        return False
+
+
 def _resolve_display_ip(host: str | None, resolver) -> str | None:
     """The address ``validate_target`` actually judged ``host`` by. A fulfilled
     response has no ``server_addr()``, so this is the only way left to know the main
@@ -940,16 +948,26 @@ def run_scan(raw_url: str, device: str = 'desktop') -> dict:
     if not _scan_slots.acquire(blocking=False):
         raise ScannerBusy(f'{MAX_CONCURRENT_SCANS} URL scans are already running')
     try:
-        return _scan_with_browser(sync_playwright, scan, url, scan_id, is_mobile)
+        # Every connection Chromium and Playwright make goes through this proxy, which
+        # dials only addresses url_guard approved at connect time; see scan_egress.
+        egress_seen: set = set()
+        with EgressProxy(lambda target, reason: _record_block(
+                scan, egress_seen, target, f'egress refused: {reason}')) as egress:
+            return _scan_with_browser(sync_playwright, scan, url, scan_id, is_mobile,
+                                      egress.server)
     finally:
         _scan_slots.release()
 
 
-def _scan_with_browser(sync_playwright, scan, url, scan_id, is_mobile):
+def _scan_with_browser(sync_playwright, scan, url, scan_id, is_mobile, proxy_server=None):
     """The browser half of run_scan, run while holding a scan slot."""
+    launch_options = {'args': ['--no-sandbox', '--disable-dev-shm-usage']}
+    if proxy_server:
+        launch_options['proxy'] = {'server': proxy_server}
+        launch_options['args'] += list(EGRESS_LAUNCH_ARGS)
     with sync_playwright() as pw:
         try:
-            browser = pw.chromium.launch(args=['--no-sandbox', '--disable-dev-shm-usage'])
+            browser = pw.chromium.launch(**launch_options)
         except Exception:
             # Out of memory, a missing browser build: an operator problem, so it is
             # logged loudly, but the visitor gets a scan error rather than a 500.
@@ -1030,6 +1048,10 @@ def _scan_with_browser(sync_playwright, scan, url, scan_id, is_mobile):
                         server_ip = sa['ipAddress'] if sa else None
                     except Exception:
                         server_ip = None
+                    if proxy_server and _is_loopback(server_ip):
+                        # Behind the egress proxy Chromium only ever talks to 127.0.0.1;
+                        # report the address the guard approved for this host instead.
+                        server_ip = _resolve_display_ip(_safe_hostname(req.url), guard_resolver)
                     transactions.append({
                         'url': req.url,
                         'method': req.method,
@@ -1258,8 +1280,8 @@ def _scan_with_browser(sync_playwright, scan, url, scan_id, is_mobile):
             # per-request guard (see _install_fetch_guard) - the connection has already
             # happened by the time it reaches on_response, but its status/server_ip still
             # landed in the report, making the scanner an internal port/liveness oracle.
-            # This does not stop the connection (nothing short of egress control does); it
-            # stops the report repeating the answer.
+            # The egress proxy (scan_egress) now refuses that connection itself; this
+            # stays as the report-side backstop.
             def _passes_report_guard(txn: dict) -> bool:
                 if not is_scannable(txn.get('url'), resolver=guard_resolver):
                     return False

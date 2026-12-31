@@ -4,6 +4,9 @@
   and Chromium follows a redirect from it without the fetch guard seeing the second hop.
   Reproduced against a real Chromium: a worker's ``fetch('/r')`` answered with a 302 to a
   private address reached a listener there. With workers blocked it did not.
+* ``proxy`` plus ``--proxy-bypass-list=<-loopback>``: every connection goes through the
+  scan's egress proxy (scan_egress), which dials only addresses url_guard approved at
+  connect time. Without the bypass flag Chromium sends loopback hosts around the proxy.
 
 No Chromium here: sync_playwright is replaced by fakes that record what run_scan asks for.
 """
@@ -100,12 +103,19 @@ def main():
         failures.append(f"new_context(service_workers={kwargs.get('service_workers')!r}), "
                         "expected 'block'")
 
+    launch = fake.launch_kwargs or {}
+    server = (launch.get('proxy') or {}).get('server') or ''
+    if not server.startswith('http://127.0.0.1:'):
+        failures.append(f'Chromium launched without the egress proxy: proxy={launch.get("proxy")!r}')
+    if '--proxy-bypass-list=<-loopback>' not in (launch.get('args') or []):
+        failures.append(f'loopback would bypass the egress proxy: args={launch.get("args")!r}')
+
     if failures:
         print('FAIL:')
         for line in failures:
             print('  ' + line)
         sys.exit(1)
-    print('PASS: 1 case')
+    print('PASS: 3 cases')
 
 
 if __name__ == '__main__':
