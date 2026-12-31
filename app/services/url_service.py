@@ -2,6 +2,7 @@ import os
 import socket
 import requests
 import logging
+import threading
 import time
 from urllib.parse import urljoin, urlparse
 from bs4 import BeautifulSoup
@@ -30,6 +31,15 @@ MAX_REDIRECTS = 5
 # The body is only parsed for a title, meta tags and technology fingerprints; a
 # multi-gigabyte download must not be read into memory to find them.
 MAX_BODY_BYTES = 5 * 1024 * 1024
+# Whole-fetch ceiling, redirects included. requests' timeout applies to each socket read,
+# so a server that sends one byte every few seconds held a request thread indefinitely
+# (verified: still reading after 40 s at 1 byte/s, with 5 MB to go); eight of those
+# occupy every gunicorn thread.
+MAX_FETCH_SECONDS = 30
+
+# Sockets opened by the safe_fetch running on this thread, so its deadline can shut
+# them down. A blocked recv() is woken by shutdown(), not by close() from another thread.
+_fetch_scope = threading.local()
 
 
 class _RefusedConnection(NewConnectionError):
@@ -61,6 +71,15 @@ class _CheckedConnectionMixin:
         for option in self.socket_options or ():
             sock.setsockopt(*option)
         return sock
+
+    def connect(self):
+        super().connect()
+        # The final socket (TLS-wrapped for https), recorded by object: http.client drops
+        # the connection's own reference on a will-close response while the body is still
+        # being read through it.
+        sockets = getattr(_fetch_scope, 'sockets', None)
+        if sockets is not None and self.sock is not None:
+            sockets.append(self.sock)
 
 
 class _CheckedHTTPConnection(_CheckedConnectionMixin, HTTPConnection):
@@ -121,20 +140,49 @@ def _refused(exc):
     return None
 
 
-def safe_fetch(url, *, session=None, timeout=TIMEOUT_MEDIUM, max_redirects=MAX_REDIRECTS):
+def safe_fetch(url, *, session=None, timeout=TIMEOUT_MEDIUM, max_redirects=MAX_REDIRECTS,
+               deadline=None):
     """GET `url`, validating it and every redirect target with url_guard.validate_target,
     and connecting only to the address that validation approved (see
     _CheckedConnectionMixin).
 
     Returns the final requests.Response, its body capped at MAX_BODY_BYTES and already
     read, with `.history` holding the earlier hops. Raises UnsafeURLError when any hop is
-    not a public http(s) target, and requests' own exceptions for transport failures.
+    not a public http(s) target, and requests' own exceptions for transport failures;
+    requests.Timeout once the whole fetch passes ``deadline`` seconds (MAX_FETCH_SECONDS).
     """
+    deadline = MAX_FETCH_SECONDS if deadline is None else deadline
     owned = session is None
     http = checked_session(session)
+    sockets = []
+    expired = threading.Event()
+
+    def expire():
+        expired.set()
+        for sock in list(sockets):
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    timer = threading.Timer(deadline, expire)
+    timer.daemon = True
+    _fetch_scope.sockets = sockets
+    timer.start()
     try:
-        return _fetch_hops(http, url, timeout, max_redirects)
+        try:
+            response = _fetch_hops(http, url, timeout, max_redirects)
+        except Exception as exc:
+            if expired.is_set() and not isinstance(exc, UnsafeURLError):
+                raise requests.Timeout(f'fetch took longer than {deadline}s') from exc
+            raise
+        if expired.is_set():
+            # Shut down mid-body: what was read is a truncated page, not the page.
+            raise requests.Timeout(f'fetch took longer than {deadline}s')
+        return response
     finally:
+        timer.cancel()
+        _fetch_scope.sockets = None
         if owned:
             http.close()
 
