@@ -38,8 +38,12 @@ def defang(value: str) -> str:
 
 _URL_RE = re.compile(r'''https?://[^\s<>"'()\[\]{}]+''', re.IGNORECASE)
 
+# {1,126}, not +: a DNS name has at most 127 labels, and an unbounded repeat made this
+# quadratic. On a run like 'a.a.a.a...' with no TLD at the end, every start position
+# consumed the whole run before failing: 40 KB of it held a request thread (and the GIL)
+# for 25 s, from an uploaded e-mail, a file's strings or a scanned page's text.
 _DOMAIN_RE = re.compile(
-    r'\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}\b',
+    r'\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){1,126}[a-z]{2,24}\b',
     re.IGNORECASE,
 )
 

@@ -57,8 +57,10 @@ _BRAND_RES = tuple(
 )
 
 # A hostname-looking token, used to spot a display name claiming a domain.
+# Bounded like iocs._DOMAIN_RE, and for the same reason: '+' made it quadratic on a long
+# 'a.a.a...' display name or anchor text.
 _DOMAINISH_RE = re.compile(
-    r'\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}\b', re.I
+    r'\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){1,126}[a-z]{2,24}\b', re.I
 )
 
 
