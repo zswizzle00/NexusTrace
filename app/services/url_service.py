@@ -1,4 +1,5 @@
 import os
+import socket
 import requests
 import logging
 import time
@@ -7,10 +8,13 @@ from bs4 import BeautifulSoup
 import builtwith
 from urllib3.util.retry import Retry
 from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
 from ..utils.cache import timed_lru_cache
 from ..utils.rate_limiter import RateLimiter
 from ..utils.constants import TIMEOUT_SHORT, TIMEOUT_MEDIUM
-from ..utils.url_guard import UnsafeURLError, validate_target
+from ..utils.url_guard import UnsafeURLError, connect_checked, validate_target
 from datetime import timedelta
 import hashlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -28,19 +32,125 @@ MAX_REDIRECTS = 5
 MAX_BODY_BYTES = 5 * 1024 * 1024
 
 
+class _RefusedConnection(NewConnectionError):
+    """The host resolved to an address url_guard refuses, so nothing was dialed."""
+
+
+class _CheckedConnectionMixin:
+    """Dial through url_guard.connect_checked instead of resolving ``host`` again.
+
+    validate_target() resolves the name to judge it, and urllib3 used to resolve it a
+    second time to connect. A short-TTL record can answer a public address to the first
+    lookup and 127.0.0.1 to the second, and the page behind it came back with its title,
+    headers and meta tags (reproduced against safe_fetch). The address dialed is now the
+    address that was judged. TLS still verifies against ``self.host``.
+    """
+
+    def _new_conn(self):
+        timeout = self.timeout if isinstance(self.timeout, (int, float)) else socket.getdefaulttimeout()
+        try:
+            sock = connect_checked(self._dns_host, self.port, timeout,
+                                   source_address=self.source_address)
+        except UnsafeURLError as exc:
+            raise _RefusedConnection(self, f'refused: {exc}') from exc
+        except socket.timeout as exc:
+            raise ConnectTimeoutError(
+                self, f'Connection to {self.host} timed out. (connect timeout={timeout})') from exc
+        except OSError as exc:
+            raise NewConnectionError(self, f'Failed to establish a new connection: {exc}') from exc
+        for option in self.socket_options or ():
+            sock.setsockopt(*option)
+        return sock
+
+
+class _CheckedHTTPConnection(_CheckedConnectionMixin, HTTPConnection):
+    pass
+
+
+class _CheckedHTTPSConnection(_CheckedConnectionMixin, HTTPSConnection):
+    pass
+
+
+class _CheckedHTTPPool(HTTPConnectionPool):
+    ConnectionCls = _CheckedHTTPConnection
+
+
+class _CheckedHTTPSPool(HTTPSConnectionPool):
+    ConnectionCls = _CheckedHTTPSConnection
+
+
+class CheckedAdapter(HTTPAdapter):
+    """An HTTPAdapter whose every connection goes through url_guard.connect_checked."""
+
+    def init_poolmanager(self, *args, **kwargs):
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {
+            'http': _CheckedHTTPPool, 'https': _CheckedHTTPSPool}
+
+    def proxy_manager_for(self, proxy, **proxy_kwargs):
+        # Through a proxy the proxy resolves the name, so the check above means nothing.
+        raise UnsafeURLError('proxied fetches are not allowed for untrusted URLs')
+
+
+def checked_session(session=None):
+    """``session`` (or a new one) with CheckedAdapter mounted for http and https, keeping
+    any retry policy the caller configured, and with environment proxies ignored."""
+    session = session if session is not None else requests.Session()
+    session.trust_env = False
+    adapters = getattr(session, 'adapters', None) or {}
+    for prefix in ('http://', 'https://'):
+        current = adapters.get(prefix)
+        retries = getattr(current, 'max_retries', 0)
+        session.mount(prefix, CheckedAdapter(max_retries=retries))
+    return session
+
+
+def _refused(exc):
+    """The _RefusedConnection somewhere in a requests exception's cause chain, or None."""
+    seen = set()
+    stack = [exc]
+    while stack:
+        item = stack.pop()
+        if item is None or id(item) in seen:
+            continue
+        seen.add(id(item))
+        if isinstance(item, _RefusedConnection):
+            return item
+        stack.extend([getattr(item, 'reason', None), item.__cause__, item.__context__,
+                      *(arg for arg in getattr(item, 'args', ()) if isinstance(arg, BaseException))])
+    return None
+
+
 def safe_fetch(url, *, session=None, timeout=TIMEOUT_MEDIUM, max_redirects=MAX_REDIRECTS):
-    """GET `url`, validating it and every redirect target with url_guard.validate_target.
+    """GET `url`, validating it and every redirect target with url_guard.validate_target,
+    and connecting only to the address that validation approved (see
+    _CheckedConnectionMixin).
 
     Returns the final requests.Response, its body capped at MAX_BODY_BYTES and already
     read, with `.history` holding the earlier hops. Raises UnsafeURLError when any hop is
     not a public http(s) target, and requests' own exceptions for transport failures.
     """
-    http = session or requests
+    owned = session is None
+    http = checked_session(session)
+    try:
+        return _fetch_hops(http, url, timeout, max_redirects)
+    finally:
+        if owned:
+            http.close()
+
+
+def _fetch_hops(http, url, timeout, max_redirects):
     history = []
     current = url
     for _ in range(max_redirects + 1):
         target = validate_target(current)
-        response = http.get(target.url, timeout=timeout, allow_redirects=False, stream=True)
+        try:
+            response = http.get(target.url, timeout=timeout, allow_redirects=False, stream=True)
+        except requests.ConnectionError as exc:
+            refused = _refused(exc)
+            if refused is not None:
+                raise UnsafeURLError(str(refused.__cause__ or refused)) from exc
+            raise
         try:
             body = bytearray()
             for chunk in response.iter_content(65536):

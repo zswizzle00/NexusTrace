@@ -19,7 +19,13 @@ import dns.exception
 
 from ..utils.iocs import extract_iocs
 from ..utils.storage import store
-from ..utils.url_guard import UnsafeURLError, caching_resolver, is_scannable, validate_target
+from ..utils.url_guard import (
+    UnsafeURLError,
+    caching_resolver,
+    connect_checked,
+    is_scannable,
+    validate_target,
+)
 from .scan_rules import score as score_scan
 
 logger = logging.getLogger(__name__)
@@ -181,7 +187,9 @@ def inspect_certificate(host: str, port: int = 443) -> dict | None:
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_OPTIONAL
-        with socket.create_connection((host, port), timeout=8) as raw:
+        # Checked at connect time: the host passed the scan's guard, but a second
+        # resolution here could answer a private address (DNS rebinding).
+        with connect_checked(host, port, 8) as raw:
             with ctx.wrap_socket(raw, server_hostname=host) as sock:
                 cert = sock.getpeercert()
                 authorized = bool(cert)
@@ -189,7 +197,7 @@ def inspect_certificate(host: str, port: int = 443) -> dict | None:
                 # was *offered*, not that it validates.
                 try:
                     ctx2 = ssl.create_default_context()
-                    with socket.create_connection((host, port), timeout=8) as raw2:
+                    with connect_checked(host, port, 8) as raw2:
                         with ctx2.wrap_socket(raw2, server_hostname=host) as sock2:
                             authorized = True
                 except ssl.SSLCertVerificationError:

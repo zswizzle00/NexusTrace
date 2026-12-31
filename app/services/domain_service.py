@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from ..utils.rate_limiter import RateLimiter
 from ..utils.cache import timed_lru_cache
 from ..utils.constants import TIMEOUT_SHORT, TIMEOUT_MEDIUM, TIMEOUT_LONG
-from ..utils.url_guard import UnsafeURLError, validate_target
+from ..utils.url_guard import UnsafeURLError, connect_checked, validate_target
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +110,9 @@ def get_ssl_info(domain):
         return None
     try:
         context = ssl.create_default_context()
-        with socket.create_connection((domain, 443), timeout=TIMEOUT_SHORT) as sock:
+        # connect_checked, not socket.create_connection: resolving the name a second time
+        # to connect let a short-TTL record pass the check above and then answer 127.0.0.1.
+        with connect_checked(domain, 443, TIMEOUT_SHORT) as sock:
             sock.settimeout(TIMEOUT_SHORT)
             with context.wrap_socket(sock, server_hostname=domain) as ssock:
                 cert = ssock.getpeercert()

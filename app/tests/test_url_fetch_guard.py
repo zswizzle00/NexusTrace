@@ -77,6 +77,9 @@ class FakeSession:
     def mount(self, *args):
         pass
 
+    def close(self):
+        pass
+
 
 def to_internal():
     return FakeSession({
