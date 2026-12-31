@@ -21,9 +21,12 @@ domain_bp = Blueprint('domain', __name__)
 @domain_bp.route('/check_domain', methods=['POST'])
 def check_domain():
     try:
-        data = request.get_json(silent=True) or {}
-        domain = data.get('domain', '').strip()
-        
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
+        domain = data.get('domain')
+        domain = domain.strip() if isinstance(domain, str) else ''
+
         if not domain:
             return jsonify({'error': 'Domain is required'}), 400
             
@@ -36,8 +39,9 @@ def check_domain():
             return jsonify({'error': 'Could not fetch domain information. The domain may not exist or be accessible.'}), 500
         
         return jsonify(domain_info)
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    except Exception:
+        logger.exception('check_domain failed')
+        return jsonify({'error': 'Domain lookup failed'}), 500
 
 @domain_bp.route('/analyze', methods=['GET', 'POST'])
 def analyze_domain():
@@ -118,9 +122,12 @@ def analyze_domain():
 @domain_bp.route('/analyze_url', methods=['POST'])
 def analyze_url_endpoint():
     try:
-        data = request.get_json()
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
         url = data.get('url')
-        deep_scan = data.get('deep_scan', False)
+        url = url.strip() if isinstance(url, str) else ''
+        deep_scan = data.get('deep_scan') is True
 
         if not url:
             return jsonify({'error': 'URL is required'}), 400
@@ -134,5 +141,6 @@ def analyze_url_endpoint():
             return jsonify({'error': 'Could not analyze URL'}), 500
 
         return jsonify(url_analysis)
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500 
+    except Exception:
+        logger.exception('analyze_url failed')
+        return jsonify({'error': 'URL analysis failed'}), 500 

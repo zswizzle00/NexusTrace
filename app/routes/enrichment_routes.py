@@ -254,8 +254,11 @@ def _enrich_indicator(indicator):
 @enrichment_bp.route('/ip', methods=['POST'])
 @require_api_key
 def enrich_ip():
-    data = request.get_json(silent=True) or {}
-    ip = (data.get('ip') or '').strip()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Request body must be a JSON object'}), 400
+    ip = data.get('ip')
+    ip = ip.strip() if isinstance(ip, str) else ''
     if not ip:
         return jsonify({'error': 'Missing required field: ip'}), 400
     try:
@@ -274,8 +277,11 @@ def enrich_ip():
 @enrichment_bp.route('/domain', methods=['POST'])
 @require_api_key
 def enrich_domain():
-    data = request.get_json(silent=True) or {}
-    indicator = (data.get('indicator') or '').strip()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Request body must be a JSON object'}), 400
+    indicator = data.get('indicator')
+    indicator = indicator.strip() if isinstance(indicator, str) else ''
     if not indicator:
         return jsonify({'error': 'Missing required field: indicator'}), 400
 
@@ -298,7 +304,9 @@ def enrich_domain():
 @enrichment_bp.route('/batch', methods=['POST'])
 @require_api_key
 def enrich_batch():
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Request body must be a JSON object'}), 400
     indicators = data.get('indicators', [])
 
     if not isinstance(indicators, list) or not indicators:

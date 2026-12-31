@@ -3,9 +3,12 @@ import hashlib
 import json
 import logging
 import ipaddress
+import os
 import re
+import signal
 import socket
 import ssl
+import threading
 import uuid
 from datetime import datetime
 from urllib.parse import urlparse, urljoin
@@ -770,6 +773,103 @@ def _install_websocket_guard(context, scan: dict, resolver, seen_blocks: set) ->
     context.route_web_socket('**/*', ws_handler)
 
 
+# Each scan launches its own Chromium (several hundred MB), and production serves eight
+# request threads, so without a cap eight concurrent /url_scan posts meant eight browsers.
+MAX_CONCURRENT_SCANS = 2
+_scan_slots = threading.BoundedSemaphore(MAX_CONCURRENT_SCANS)
+
+
+class ScannerBusy(RuntimeError):
+    """Every scan slot is taken. The caller should ask the user to retry shortly."""
+
+
+# Hard ceiling on one scan. page.evaluate() takes no timeout, so a page that spins its
+# main thread (`while (1) {}`) after load otherwise holds a request thread and a Chromium
+# forever. The two page.goto() attempts alone may use 60 s, so this leaves room for a slow
+# but honest page.
+SCAN_DEADLINE_SECONDS = 120
+
+_BROWSER_GONE_MARKERS = ('has been closed', 'Target crashed', 'Connection closed',
+                         'Browser closed')
+
+
+def _is_browser_gone(exc: BaseException) -> bool:
+    """True when a Playwright call failed because the page, context or browser is no
+    longer there: a renderer crash, an OOM kill, or the scan deadline below. Matched by
+    name and message because Playwright does not export ``TargetClosedError`` from its
+    public API."""
+    if type(exc).__name__ == 'TargetClosedError':
+        return True
+    text = str(exc)
+    return any(marker in text for marker in _BROWSER_GONE_MARKERS)
+
+
+def _process_descendants(root_pid: int) -> list[int]:
+    """Every live descendant of ``root_pid``, read from /proc. Empty where /proc is
+    unavailable, which turns the deadline into a no-op rather than an error."""
+    children: dict[int, list[int]] = {}
+    try:
+        entries = os.listdir('/proc')
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f'/proc/{entry}/stat') as handle:
+                # comm, in parentheses, may itself hold spaces or ')'; ppid follows the last ')'.
+                ppid = int(handle.read().rsplit(')', 1)[1].split()[1])
+        except (OSError, IndexError, ValueError):
+            continue
+        children.setdefault(ppid, []).append(int(entry))
+    found, pending = [], [root_pid]
+    while pending:
+        for child in children.get(pending.pop(), []):
+            found.append(child)
+            pending.append(child)
+    return found
+
+
+def _driver_pid(pw) -> int | None:
+    """PID of this scan's own Playwright driver. Its descendants are this scan's
+    Chromium and nothing else, so killing them cannot touch a concurrent scan in another
+    gunicorn thread. Private attributes, hence the guard: without them, no deadline."""
+    try:
+        return pw._impl_obj._connection._transport._proc.pid
+    except Exception:
+        return None
+
+
+def _start_scan_deadline(pw, seconds: float):
+    """Arm a timer that SIGKILLs this scan's browser processes once ``seconds`` pass.
+    The sync API cannot be called from another thread, so killing the processes is the
+    one way to unstick a call that is blocked on a hung renderer: the blocked call then
+    fails as "target closed", which run_scan treats as a clean stop. Returns
+    ``(timer, fired_event)``, or ``(None, fired_event)`` when no driver PID is known."""
+    fired = threading.Event()
+    driver = _driver_pid(pw)
+    if driver is None:
+        logger.debug('Scan deadline disabled: Playwright driver PID unavailable')
+        return None, fired
+
+    def expire():
+        fired.set()
+        killed = 0
+        for pid in _process_descendants(driver):
+            try:
+                os.kill(pid, signal.SIGKILL)
+                killed += 1
+            except OSError:
+                pass
+        logger.warning('Scan passed its %ss deadline; killed %d browser process(es)',
+                       seconds, killed)
+
+    timer = threading.Timer(seconds, expire)
+    timer.daemon = True
+    timer.start()
+    return timer, fired
+
+
 def run_scan(raw_url: str, device: str = 'desktop') -> dict:
     from playwright.sync_api import sync_playwright
 
@@ -824,8 +924,27 @@ def run_scan(raw_url: str, device: str = 'desktop') -> dict:
 
     is_mobile = device == 'mobile'
 
+    if not _scan_slots.acquire(blocking=False):
+        raise ScannerBusy(f'{MAX_CONCURRENT_SCANS} URL scans are already running')
+    try:
+        return _scan_with_browser(sync_playwright, scan, url, scan_id, is_mobile)
+    finally:
+        _scan_slots.release()
+
+
+def _scan_with_browser(sync_playwright, scan, url, scan_id, is_mobile):
+    """The browser half of run_scan, run while holding a scan slot."""
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(args=['--no-sandbox', '--disable-dev-shm-usage'])
+        try:
+            browser = pw.chromium.launch(args=['--no-sandbox', '--disable-dev-shm-usage'])
+        except Exception:
+            # Out of memory, a missing browser build: an operator problem, so it is
+            # logged loudly, but the visitor gets a scan error rather than a 500.
+            logger.exception('Chromium failed to launch for a scan of %s', url)
+            scan['status'] = 'error'
+            scan['error'] = 'The scanner could not start a browser. Try again shortly.'
+            return scan
+        deadline_timer, deadline_fired = _start_scan_deadline(pw, SCAN_DEADLINE_SECONDS)
         try:
             context = browser.new_context(
                 viewport={'width': 390, 'height': 844} if is_mobile else {'width': 1366, 'height': 768},
@@ -1229,9 +1348,26 @@ def run_scan(raw_url: str, device: str = 'desktop') -> dict:
 
         except Exception as e:
             scan['status'] = 'error'
-            scan['error'] = str(e)
-            logger.exception('Scan failed for %s', url)
+            if _is_browser_gone(e):
+                # A page that crashes its renderer, an OOM kill or the deadline above:
+                # an outcome of scanning hostile pages, not a bug, so no traceback.
+                if deadline_fired.is_set():
+                    scan['error'] = (f'Scan stopped: the page was still running after '
+                                     f'{SCAN_DEADLINE_SECONDS} seconds.')
+                else:
+                    scan['error'] = ('Scan stopped: the browser closed before the scan '
+                                     'finished (the page may have crashed it).')
+                logger.warning('Scan of %s ended early: %s', url, type(e).__name__)
+            else:
+                scan['error'] = str(e)
+                logger.exception('Scan failed for %s', url)
         finally:
-            browser.close()
+            if deadline_timer is not None:
+                deadline_timer.cancel()
+            try:
+                browser.close()
+            except Exception as exc:
+                # Already gone (crash or deadline); nothing left to close.
+                logger.debug('browser.close() after scan failed: %s', exc)
 
     return scan

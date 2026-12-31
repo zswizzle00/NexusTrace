@@ -88,9 +88,15 @@ def _empty(**overrides):
     return record
 
 
+_UNREADABLE_ZIP = 'archive could not be read'
+
+
 def _zip_budget_ok(path):
     """`(ok, detail)`. Reject before parsing on total decompressed size or per-entry
-    ratio. Not a ZIP at all is fine: OLE documents are not zipped."""
+    ratio. Not a ZIP at all is fine: OLE documents are not zipped. A file that IS a ZIP
+    but that zipfile refuses (an unsupported "version needed", a corrupt directory) is
+    refused here too: it raised NotImplementedError past analyze_office's promise never
+    to raise, and the upload answered 500."""
     try:
         with zipfile.ZipFile(path) as archive:
             total = 0
@@ -102,6 +108,8 @@ def _zip_budget_ok(path):
                     return False, f'entry {info.filename!r} expands more than {MAX_COMPRESSION_RATIO}x'
     except (zipfile.BadZipFile, OSError):
         return True, None
+    except Exception as exc:  # noqa: BLE001 - zipfile raises several builtin types
+        return False, f'{_UNREADABLE_ZIP}: {type(exc).__name__}'
     return True, None
 
 
@@ -150,6 +158,8 @@ def analyze_office(path):
 
     ok, detail = _zip_budget_ok(path)
     if not ok:
+        if detail.startswith(_UNREADABLE_ZIP):
+            return _empty(error=detail, signals=[_signal('analysis_error', detail)])
         return _empty(signals=[_signal('analysis_skipped_too_large', detail)])
 
     if not _slots.acquire(blocking=False):

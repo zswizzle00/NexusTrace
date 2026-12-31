@@ -1,8 +1,12 @@
+import logging
+
 import requests
 from bs4 import BeautifulSoup
 import re
 from ..utils.cache import timed_lru_cache
 from ..utils.constants import TIMEOUT_MEDIUM
+
+logger = logging.getLogger(__name__)
 
 @timed_lru_cache(seconds=3600)
 def get_event_info(event_id):
@@ -51,10 +55,14 @@ def get_event_info(event_id):
         return event_info
 
     except requests.RequestException as e:
+        # The exception text names the upstream URL and connection internals; it goes to
+        # the log, and the client (/api/event/search returns this dict) gets the prefix
+        # home_routes matches on plus a plain reason.
+        logger.warning('Event reference lookup failed for %s: %s', event_id, e)
         return {
             'event_id': event_id,
             'title': '',
-            'summary': f'Error fetching event information: {str(e)}',
+            'summary': 'Error fetching event information: the reference site could not be reached.',
             'details_table': [],
             'fields': '',
         } 

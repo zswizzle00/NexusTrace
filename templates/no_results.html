@@ -23,6 +23,12 @@
                      'Microsoft\'s lookup service was unavailable at the moment.'],
      'event': ['The event ID is not in the reference NexusTrace uses.',
                'The ID is mistyped, or belongs to an application-specific log.'],
+     'numeric': ['The number is neither a Windows event ID nor an AADSTS code in the references NexusTrace uses.',
+                 'The ID belongs to an application-specific log.'],
+     'guid': ['A GUID is an identifier (a correlation, tenant, object or activity ID), not something NexusTrace can look up.',
+              'Search the system that issued it, such as the Entra ID sign-in logs for a correlation ID.'],
+     'unknown': ['The number is too long to be a Windows event ID or an AADSTS code.',
+                 'Phone numbers need the international form, starting with + and the country code.'],
      'user_agent': ['The string could not be parsed as a user agent.',
                     'It is truncated or contains only part of the header.'],
    } %}

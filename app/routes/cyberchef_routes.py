@@ -63,8 +63,8 @@ def register_cyberchef_routes(app):
 
     @cyberchef_bp.route('/api/cyberchef/recipes', methods=['POST'])
     def save_recipe():
-        data = request.json
-        if not data or 'name' not in data:
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or not isinstance(data.get('name'), str):
             return jsonify({'error': 'Recipe name is required'}), 400
 
         safe_name = sanitize_filename(data['name'])

@@ -24,7 +24,7 @@ import pandas as pd
 
 from app import create_app
 from app.routes.enrichment_routes import _detect_type
-from app.routes.ip_routes import MAX_BATCH_IPS
+from app.routes.ip_routes import MAX_BATCH_IPS, MAX_BULK_UPLOAD_BYTES, MAX_XLSX_INFLATED_BYTES
 
 failures = []
 checks = 0
@@ -331,6 +331,47 @@ def test_cap(client, token):
           f'{r.status_code} {r.get_data(as_text=True)[:160]!r}')
 
 
+def _inflating_xlsx(inflated_bytes):
+    """A valid one-address workbook plus a highly compressible member: a few kilobytes
+    on the wire, ``inflated_bytes`` once unpacked."""
+    import zipfile
+    from openpyxl import Workbook
+    book = Workbook()
+    book.active['A1'] = '8.8.8.8'
+    plain = io.BytesIO()
+    book.save(plain)
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(plain.getvalue())) as src, \
+            zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as dst:
+        for item in src.infolist():
+            dst.writestr(item, src.read(item.filename))
+        dst.writestr('xl/padding.xml', b' ' * inflated_bytes)
+    return out.getvalue()
+
+
+def test_upload_size_guards(client, token):
+    """A 20 MB .xlsx that inflated to 300 MB took a minute and over 1.5 GB in openpyxl."""
+    bomb = _inflating_xlsx(MAX_XLSX_INFLATED_BYTES + 1)
+    check('the bomb is small on the wire', len(bomb) < 200 * 1024, str(len(bomb)))
+    with mock.patch('pandas.read_excel') as read_excel:
+        r = with_stubs(client, 'bomb.xlsx', bomb, token)
+    message = (r.get_json(silent=True) or {}).get('error', '')
+    check('an inflating .xlsx -> 400', r.status_code == 400, f'{r.status_code} {message!r}')
+    check('an inflating .xlsx never reaches openpyxl', not read_excel.called)
+    check('the rejection says why', 'too large once unpacked' in message, repr(message))
+
+    r = with_stubs(client, 'ok.xlsx', _inflating_xlsx(1024), token,
+                   vpn=VPN_OK, abuse=ABUSE_OK, ipinfo=IPINFO_OK, whois=WHOIS_OK)
+    check('a normal .xlsx is still read', r.status_code == 200 and len(rows_of(r)) == 1,
+          f'{r.status_code} {r.get_data(as_text=True)[:160]!r}')
+
+    big = b'ip\n8.8.8.8\n' + b'#' * MAX_BULK_UPLOAD_BYTES
+    r = with_stubs(client, 'big.csv', big, token)
+    message = (r.get_json(silent=True) or {}).get('error', '')
+    check('an oversized upload -> 400', r.status_code == 400, f'{r.status_code} {message!r}')
+    check('the size rejection states the limit', 'MB' in message, repr(message))
+
+
 def test_detect_type_guard():
     for value in [123, True, None, 3.5, ['8.8.8.8'], {'ip': '8.8.8.8'}]:
         try:
@@ -364,6 +405,7 @@ def main():
     test_dedup_and_ipv6(client, token)
     test_bad_uploads(client, token)
     test_cap(client, token)
+    test_upload_size_guards(client, token)
     test_detect_type_guard()
 
     if os.getenv('SHOW_CSV'):

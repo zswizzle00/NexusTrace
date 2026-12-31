@@ -2,6 +2,7 @@ from flask import Blueprint, request, jsonify, send_file
 import pandas as pd
 import io
 import logging
+import zipfile
 from ..services.ip_service import (
     check_abuseipdb,
     get_ipinfo_data,
@@ -22,11 +23,14 @@ ip_bp = Blueprint('ip', __name__)
 
 @ip_bp.route('/check_ip', methods=['POST'])
 def check_ip():
-    data = request.json
-    if not data:
-        return jsonify({'error': 'Request body is required'}), 400
+    # silent=True and the isinstance checks: a list, a string, null or a non-string ip
+    # is the client's mistake and gets a 400, not an AttributeError and a 500.
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Request body must be a JSON object'}), 400
 
-    ip_input = data.get('ip', '').strip() if data.get('ip') else ''
+    ip_input = data.get('ip')
+    ip_input = ip_input.strip() if isinstance(ip_input, str) else ''
     if not ip_input:
         return jsonify({'error': 'IP address is required'}), 400
 
@@ -38,7 +42,12 @@ def check_ip():
         # VPNapi is the primary source; everything else augments it.
         vpn_data = get_vpn_data(ip_address)
         if not vpn_data or 'error' in vpn_data:
-            return jsonify({'error': vpn_data['error'] if vpn_data else 'VPN API lookup failed'}), 500
+            # An upstream failure (timeout, 429, 5xx, missing key) is a bad gateway, not a
+            # bug here, and VPNapi's own error text is not ours to forward.
+            if vpn_data:
+                logger.warning('VPNapi returned an error for %s: %s', ip_address, vpn_data.get('error'))
+            return jsonify({'error': 'The primary IP source (VPNapi) did not answer. '
+                                     'Try again shortly.'}), 502
         
         results = {}
 
@@ -109,13 +118,25 @@ def check_ip():
             result['alienvault'] = results['alienvault']
         
         return jsonify(result)
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    except Exception:
+        logger.exception('check_ip failed for %s', ip_address)
+        return jsonify({'error': 'IP lookup failed'}), 500
 
 # Measured throughput is ~2 IPs/s and flat: each row queries three providers behind
 # process-global 2 req/s limiters, so more workers cannot raise it. 200 rows is what fits
 # inside the 120s gunicorn/Docker request timeout; the old 1000 could not.
 MAX_BATCH_IPS = 200
+
+
+# 200 addresses fit in a few kilobytes. The app-wide 50 MB request limit is far above
+# anything this route needs, and pandas holds the whole parsed table in memory.
+MAX_BULK_UPLOAD_BYTES = 5 * 1024 * 1024
+
+# An .xlsx is a zip, so its parsed size is not its upload size: a 20 MB upload that
+# inflated to 300 MB of sheet XML held a worker for a minute and past 1.5 GB of memory
+# inside openpyxl. zipfile never inflates a member past its declared size, so the sum
+# of declared sizes, checked before openpyxl sees the file, is a real ceiling.
+MAX_XLSX_INFLATED_BYTES = 20 * 1024 * 1024
 
 
 class UnreadableUpload(Exception):
@@ -142,6 +163,22 @@ def _parse_table(reader, raw, **kwargs):
         ) from e
 
 
+def _check_xlsx_inflated_size(raw):
+    """Reject an .xlsx whose members would inflate past MAX_XLSX_INFLATED_BYTES."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            inflated = sum(member.file_size for member in archive.infolist())
+    except zipfile.BadZipFile:
+        # Not a zip at all: pandas reports it with the usual "could not be read".
+        return
+    if inflated > MAX_XLSX_INFLATED_BYTES:
+        logger.warning('Bulk IP upload rejected: .xlsx inflates to %d bytes', inflated)
+        raise UnreadableUpload(
+            'The spreadsheet is too large once unpacked. Save the IP column alone to a '
+            'new .xlsx or .csv file and upload that.'
+        )
+
+
 def _first_cell_is_data(df):
     return df.shape[1] > 0 and is_valid_ip(str(df.columns[0]).strip()) is not None
 
@@ -154,6 +191,11 @@ def _read_ip_column(filename, raw):
     parses as an IP. TXT is always headerless.
     """
     name = (filename or '').lower()
+    if len(raw) > MAX_BULK_UPLOAD_BYTES:
+        raise UnreadableUpload(
+            f'The file is larger than {MAX_BULK_UPLOAD_BYTES // (1024 * 1024)} MB. Upload '
+            f'a file with just the IP addresses, up to {MAX_BATCH_IPS} of them.'
+        )
     if name.endswith('.txt'):
         df = _parse_table(pd.read_csv, raw, header=None)
     elif name.endswith('.csv'):
@@ -161,6 +203,7 @@ def _read_ip_column(filename, raw):
         if _first_cell_is_data(df):
             df = _parse_table(pd.read_csv, raw, header=None)
     elif name.endswith('.xlsx'):
+        _check_xlsx_inflated_size(raw)
         df = _parse_table(pd.read_excel, raw)
         if _first_cell_is_data(df):
             df = _parse_table(pd.read_excel, raw, header=None)
