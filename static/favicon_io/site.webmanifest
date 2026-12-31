@@ -4,8 +4,8 @@
   "description": "Advanced security analysis tool for IP addresses, domains, URLs, and more",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#111827",
-  "theme_color": "#3B82F6",
+  "background_color": "#0E141B",
+  "theme_color": "#0E141B",
   "orientation": "portrait-primary",
   "scope": "/",
   "icons": [

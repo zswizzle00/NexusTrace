@@ -176,7 +176,10 @@ def create_app():
             os.path.join(project_root, 'static', 'css', 'tailwind.css'),
             os.path.join(project_root, 'static', 'css', 'styles.css'),
             os.path.join(project_root, 'static', 'css', 'app.css'),
+            os.path.join(project_root, 'static', 'css', 'console.css'),
+            os.path.join(project_root, 'static', 'js', 'shell.js'),
             os.path.join(project_root, 'static', 'js', 'mobile.js'),
+            os.path.join(project_root, 'static', 'js', 'ui.js'),
         ]
         try:
             version = str(int(max(os.path.getmtime(f) for f in bust_files if os.path.exists(f))))
@@ -216,5 +219,32 @@ def create_app():
         logger.warning('CSRF validation failed: %s', e.description)
         flash('Your session expired. Please try again.', 'warning')
         return redirect(url_for('home.home'), 303)
+
+    from flask import render_template, request as _request
+    from werkzeug.exceptions import HTTPException
+
+    error_pages = {
+        404: ('Page not found', 'Nothing lives at this address. Check the link, or start a new search.'),
+        405: ('Method not allowed', 'This address does not accept that kind of request.'),
+        500: ('Something went wrong', 'The page failed to load. Try again in a minute.'),
+    }
+
+    # Werkzeug's bare HTML error pages have no header, footer or way back. API callers
+    # keep the plain responses they already parse. An unhandled exception reaches this
+    # as an InternalServerError once Flask has logged it.
+    @app.errorhandler(HTTPException)
+    def handle_http_error(e):
+        page = error_pages.get(e.code)
+        if page is None or _request.path.startswith('/api/'):
+            return e
+        try:
+            response = app.make_response(
+                (render_template('error.html', title=page[0], description=page[1]), e.code))
+        except Exception:
+            logger.exception('error page failed to render')
+            return e
+        if getattr(e, 'valid_methods', None):
+            response.headers['Allow'] = ', '.join(e.valid_methods)
+        return response
 
     return app
