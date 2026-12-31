@@ -957,6 +957,11 @@ def _scan_with_browser(sync_playwright, scan, url, scan_id, is_mobile):
                 device_scale_factor=3 if is_mobile else 1,
                 ignore_https_errors=True,
                 accept_downloads=True,
+                # A scanned page's service worker fetches outside the page: Chromium
+                # follows a redirect from it without the fetch guard seeing the second
+                # hop. Verified: a worker's fetch('/r') -> 302 -> a private address reached
+                # it. No scan needs a service worker, so none may register.
+                service_workers='block',
             )
             # One resolver per scan: hosts resolve once, and the cache dies with the scan.
             guard_resolver = caching_resolver()
