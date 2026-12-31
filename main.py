@@ -33,5 +33,7 @@ def resolve_port(env=None):
 
 
 if __name__ == '__main__':
-    host = os.getenv('FLASK_HOST', '0.0.0.0')
+    # Loopback unless FLASK_HOST says otherwise: this is Werkzeug's development server.
+    # The Docker image runs gunicorn and binds its own address.
+    host = os.getenv('FLASK_HOST', '127.0.0.1')
     app.run(host=host, port=resolve_port(), threaded=True)

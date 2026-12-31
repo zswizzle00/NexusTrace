@@ -213,7 +213,7 @@ ABUSECH_AUTH_KEY=      # https://auth.abuse.ch/ - MalwareBazaar, ThreatFox, URLh
 SECRET_KEY=your-random-secret-key
 SECURE_COOKIES=false   # set true when running behind HTTPS
 FLASK_DEBUG=False
-FLASK_HOST=0.0.0.0
+FLASK_HOST=127.0.0.1
 FLASK_PORT=5050
 
 # Optional: offline IP lookups

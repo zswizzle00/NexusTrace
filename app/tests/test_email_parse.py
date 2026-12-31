@@ -318,8 +318,9 @@ def check_received(failures):
                                       'Mon, 27 Jul 2026 10:00:01 +0000'))
 
     class OneBadHeader:
-        def get_all(self, name):
-            return [BadHeader(), *good.get_all('Received')]
+        # received_chain reads raw_items(), not get_all(); see test_email_received_cost.
+        def raw_items(self):
+            return [('Received', BadHeader()), *good.raw_items()]
 
     salvaged = received_chain(OneBadHeader())
     if len(salvaged) != 1 or salvaged[0]['ip'] != '93.184.216.34':

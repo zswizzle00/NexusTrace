@@ -154,7 +154,7 @@ else
     echo $! > .nexustrace.pid
 
     log_info "Server started with PID $(cat .nexustrace.pid)"
-    log_info "Running at http://0.0.0.0:5050"
+    log_info "Running at http://localhost:5050 (FLASK_HOST in .env sets the bind address)"
     log_info "Logs: logs/nexustrace.log  (./start.sh --logs to tail)"
     log_info "Use './stop.sh' to stop the server"
 

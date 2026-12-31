@@ -57,8 +57,10 @@ _BRAND_RES = tuple(
 )
 
 # A hostname-looking token, used to spot a display name claiming a domain.
+# Bounded like iocs._DOMAIN_RE, and for the same reason: '+' made it quadratic on a long
+# 'a.a.a...' display name or anchor text.
 _DOMAINISH_RE = re.compile(
-    r'\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}\b', re.I
+    r'\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){1,126}[a-z]{2,24}\b', re.I
 )
 
 
@@ -306,8 +308,13 @@ def received_chain(msg, limit=MAX_RECEIVED_HOPS):
     Bounded by ``limit`` (oldest kept). A malformed header degrades that one hop, not the
     whole chain; losing every hop would silently take out IP enrichment, the DNSBL lookup,
     and ``sender_ip_blacklisted`` with it."""
+    # raw_items(), not get_all(): with policy.default, get_all() builds a parsed header
+    # object for every Received header although only the last `limit` are read. 32,000 of
+    # them (a 1 MB message) cost 190 MB and 1.5 s per call, and the route takes 50 MB
+    # uploads. The raw value is folded text; the split/join below unfolds it.
     try:
-        raw_values = list(msg.get_all('Received') or [])
+        raw_values = [value for name, value in msg.raw_items()
+                      if isinstance(name, str) and name.lower() == 'received']
     except Exception:
         return []
     hops = []

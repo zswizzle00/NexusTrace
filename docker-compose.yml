@@ -10,7 +10,11 @@ services:
   web:
     build: .
     ports:
-      - "5050:5050"
+      # Loopback only. Visitors come through nginx (port 80) over app_network; published
+      # on every interface, anyone on the LAN reached gunicorn directly and could set
+      # X-Forwarded-For and CF-Connecting-IP themselves, choosing the address the rate
+      # limit, ban list and activity log record.
+      - "127.0.0.1:5050:5050"
     volumes:
       - app_logs:/app/logs
       - ./data:/app/data

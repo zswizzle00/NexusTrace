@@ -15,6 +15,10 @@ DNS-rebinding window (an attacker must win the race) but does not close it.
 Closing it requires resolve-and-pin at the network layer (e.g. Chromium
 ``--host-resolver-rules``) or egress restriction on the scanner host/container;
 neither is available to a stdlib-only leaf module.
+
+Server-side fetches close the window with :func:`connect_checked`, which resolves once and
+dials only the address it judged; ``url_service.safe_fetch``, the TLS lookups and the
+scanner's egress proxy all connect through it.
 """
 
 import ipaddress
@@ -222,6 +226,72 @@ def validate_target(raw: str, *, resolver: Resolver | None = None) -> Normalized
         # Fail closed as the typed error rather than escaping as whatever was
         # raised (e.g. urlsplit's ValueError on an unbalanced IPv6 bracket).
         raise UnsafeURLError(f'could not validate {raw!r}: {exc}') from exc
+
+
+def checked_addresses(host: str, *, resolver: Resolver | None = None) -> list[str]:
+    """Resolve ``host`` once and return the addresses to connect to, raising
+    :class:`UnsafeURLError` if the name is blocked or any answer is not globally routable.
+
+    This is the DNS-rebinding fix: connect to what this returns, never to ``host``, so the
+    address that was judged is the address that is dialed. Validating a URL and then letting
+    a client library resolve the name again lets a short-TTL record answer a public address
+    to the check and a private one to the connection (reproduced against ``safe_fetch``).
+    """
+    if not host or not isinstance(host, str):
+        raise UnsafeURLError('no host to connect to')
+    bare = host.strip('[]').lower()
+    if _is_blocked_hostname(bare):
+        raise UnsafeURLError(f'host {bare!r} is blocked')
+    literal = _parse_ip_literal(bare)
+    if literal is not None:
+        candidates = [literal]
+    else:
+        resolve = resolver if resolver is not None else _default_resolver
+        try:
+            answers = list(resolve(bare))
+        except (OSError, UnicodeError) as exc:
+            raise UnsafeURLError(f'DNS resolution failed for {bare!r}') from exc
+        candidates = []
+        for answer in answers:
+            try:
+                candidates.append(ipaddress.ip_address(str(answer)))
+            except ValueError as exc:
+                raise UnsafeURLError(f'unparseable resolved address {answer!r}') from exc
+    if not candidates:
+        raise UnsafeURLError(f'no addresses resolved for {bare!r}')
+    for ip in candidates:
+        if _blocked_ip(ip):
+            raise UnsafeURLError(f'host {bare!r} resolves to non-routable {ip}')
+    return list(dict.fromkeys(str(ip) for ip in candidates))
+
+
+def is_internal_name(host: str, *, resolver: Resolver | None = None) -> bool:
+    """True when ``host`` is a blocked name, a non-global literal, or resolves (through this
+    deployment's resolver) to any non-global address. A name that does not resolve at all
+    is not internal: an unregistered domain is still a fair WHOIS question."""
+    try:
+        checked_addresses(host, resolver=resolver)
+        return False
+    except UnsafeURLError as exc:
+        cause = exc.__cause__
+        return not isinstance(cause, (OSError, UnicodeError)) and 'no addresses' not in str(exc)
+
+
+def connect_checked(host: str, port: int, timeout: float | None = None, *,
+                    resolver: Resolver | None = None,
+                    source_address=None) -> socket.socket:
+    """``socket.create_connection`` for an untrusted host: resolves once through
+    :func:`checked_addresses` and dials only the addresses it approved. Raises
+    :class:`UnsafeURLError` before any connection when the host is not a public target,
+    and ``OSError`` when every approved address fails."""
+    last_error: OSError | None = None
+    for address in checked_addresses(host, resolver=resolver):
+        try:
+            return socket.create_connection((address, port), timeout,
+                                            source_address=source_address)
+        except OSError as exc:
+            last_error = exc
+    raise last_error or OSError(f'could not connect to {host!r}')
 
 
 def is_scannable(url: str, *, resolver: Resolver | None = None) -> bool:

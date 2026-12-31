@@ -18,8 +18,15 @@ import dns.reversename
 import dns.exception
 
 from ..utils.iocs import extract_iocs
+from .scan_egress import LAUNCH_ARGS as EGRESS_LAUNCH_ARGS, EgressProxy
 from ..utils.storage import store
-from ..utils.url_guard import UnsafeURLError, caching_resolver, is_scannable, validate_target
+from ..utils.url_guard import (
+    UnsafeURLError,
+    caching_resolver,
+    connect_checked,
+    is_scannable,
+    validate_target,
+)
 from .scan_rules import score as score_scan
 
 logger = logging.getLogger(__name__)
@@ -181,7 +188,9 @@ def inspect_certificate(host: str, port: int = 443) -> dict | None:
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_OPTIONAL
-        with socket.create_connection((host, port), timeout=8) as raw:
+        # Checked at connect time: the host passed the scan's guard, but a second
+        # resolution here could answer a private address (DNS rebinding).
+        with connect_checked(host, port, 8) as raw:
             with ctx.wrap_socket(raw, server_hostname=host) as sock:
                 cert = sock.getpeercert()
                 authorized = bool(cert)
@@ -189,7 +198,7 @@ def inspect_certificate(host: str, port: int = 443) -> dict | None:
                 # was *offered*, not that it validates.
                 try:
                     ctx2 = ssl.create_default_context()
-                    with socket.create_connection((host, port), timeout=8) as raw2:
+                    with connect_checked(host, port, 8) as raw2:
                         with ctx2.wrap_socket(raw2, server_hostname=host) as sock2:
                             authorized = True
                 except ssl.SSLCertVerificationError:
@@ -523,6 +532,13 @@ def _strip_cross_origin_secrets(headers: dict | None, from_url: str, to_url: str
     return {k: v for k, v in headers.items() if k.lower() not in ('authorization', 'cookie')}
 
 
+def _is_loopback(address: str | None) -> bool:
+    try:
+        return ipaddress.ip_address(str(address)).is_loopback
+    except ValueError:
+        return False
+
+
 def _resolve_display_ip(host: str | None, resolver) -> str | None:
     """The address ``validate_target`` actually judged ``host`` by. A fulfilled
     response has no ``server_addr()``, so this is the only way left to know the main
@@ -754,16 +770,21 @@ def _install_websocket_guard(context, scan: dict, resolver, seen_blocks: set) ->
     """Close the WebSocket gap `_install_fetch_guard` cannot reach. Blocking means never
     calling `connect_to_server()` - the outbound connection is made only once that is
     called, so an unsafe target is never dialed.
+
+    **Never call ``ws_route.close()`` here.** Playwright (verified on 1.61) runs a sync
+    ``route_web_socket`` handler directly on its event loop, not in a greenlet like
+    ``context.route`` handlers, and the sync ``close()`` waits on that same loop: it
+    deadlocks. The scan deadline cannot free it either, because killing Chromium does not
+    answer a call that is waiting on the driver, so one ``new WebSocket('ws://127.0.0.1/')``
+    on a scanned page held a request thread and a scan slot forever, and two such pages
+    stopped the scanner. Returning without ``connect_to_server()`` leaves the socket mocked
+    by Playwright: the page sees it open, and nothing is dialed.
     """
     def ws_handler(ws_route):
         try:
             _validate_ws_target(ws_route.url, resolver)
         except UnsafeURLError as exc:
             _record_block(scan, seen_blocks, ws_route.url, str(exc))
-            try:
-                ws_route.close(code=1008, reason='blocked')
-            except Exception:
-                pass
             return
         try:
             ws_route.connect_to_server()
@@ -927,16 +948,26 @@ def run_scan(raw_url: str, device: str = 'desktop') -> dict:
     if not _scan_slots.acquire(blocking=False):
         raise ScannerBusy(f'{MAX_CONCURRENT_SCANS} URL scans are already running')
     try:
-        return _scan_with_browser(sync_playwright, scan, url, scan_id, is_mobile)
+        # Every connection Chromium and Playwright make goes through this proxy, which
+        # dials only addresses url_guard approved at connect time; see scan_egress.
+        egress_seen: set = set()
+        with EgressProxy(lambda target, reason: _record_block(
+                scan, egress_seen, target, f'egress refused: {reason}')) as egress:
+            return _scan_with_browser(sync_playwright, scan, url, scan_id, is_mobile,
+                                      egress.server)
     finally:
         _scan_slots.release()
 
 
-def _scan_with_browser(sync_playwright, scan, url, scan_id, is_mobile):
+def _scan_with_browser(sync_playwright, scan, url, scan_id, is_mobile, proxy_server=None):
     """The browser half of run_scan, run while holding a scan slot."""
+    launch_options = {'args': ['--no-sandbox', '--disable-dev-shm-usage']}
+    if proxy_server:
+        launch_options['proxy'] = {'server': proxy_server}
+        launch_options['args'] += list(EGRESS_LAUNCH_ARGS)
     with sync_playwright() as pw:
         try:
-            browser = pw.chromium.launch(args=['--no-sandbox', '--disable-dev-shm-usage'])
+            browser = pw.chromium.launch(**launch_options)
         except Exception:
             # Out of memory, a missing browser build: an operator problem, so it is
             # logged loudly, but the visitor gets a scan error rather than a 500.
@@ -952,6 +983,11 @@ def _scan_with_browser(sync_playwright, scan, url, scan_id, is_mobile):
                 device_scale_factor=3 if is_mobile else 1,
                 ignore_https_errors=True,
                 accept_downloads=True,
+                # A scanned page's service worker fetches outside the page: Chromium
+                # follows a redirect from it without the fetch guard seeing the second
+                # hop. Verified: a worker's fetch('/r') -> 302 -> a private address reached
+                # it. No scan needs a service worker, so none may register.
+                service_workers='block',
             )
             # One resolver per scan: hosts resolve once, and the cache dies with the scan.
             guard_resolver = caching_resolver()
@@ -1012,6 +1048,10 @@ def _scan_with_browser(sync_playwright, scan, url, scan_id, is_mobile):
                         server_ip = sa['ipAddress'] if sa else None
                     except Exception:
                         server_ip = None
+                    if proxy_server and _is_loopback(server_ip):
+                        # Behind the egress proxy Chromium only ever talks to 127.0.0.1;
+                        # report the address the guard approved for this host instead.
+                        server_ip = _resolve_display_ip(_safe_hostname(req.url), guard_resolver)
                     transactions.append({
                         'url': req.url,
                         'method': req.method,
@@ -1240,8 +1280,8 @@ def _scan_with_browser(sync_playwright, scan, url, scan_id, is_mobile):
             # per-request guard (see _install_fetch_guard) - the connection has already
             # happened by the time it reaches on_response, but its status/server_ip still
             # landed in the report, making the scanner an internal port/liveness oracle.
-            # This does not stop the connection (nothing short of egress control does); it
-            # stops the report repeating the answer.
+            # The egress proxy (scan_egress) now refuses that connection itself; this
+            # stays as the report-side backstop.
             def _passes_report_guard(txn: dict) -> bool:
                 if not is_scannable(txn.get('url'), resolver=guard_resolver):
                     return False
